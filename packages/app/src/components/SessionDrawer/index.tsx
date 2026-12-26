@@ -18,6 +18,14 @@ import {
 } from "../../store/chatHistory";
 import { useProject } from "../../contexts/ProjectContext";
 import ProjectDrawer from "../ProjectDrawer";
+import type { AppSettings, GitCredentialProfile } from "../../store/settings";
+import type {
+  GitCredentialResponse,
+  GitOperationResponse,
+  LinkedWorkspaceImportResponse,
+  WorkspaceLegacyCleanupResponse,
+  WorkspaceSourceStatusResponse,
+} from "@pocket-code/client-core";
 
 const SCREEN_WIDTH = Dimensions.get("window").width;
 const DRAWER_WIDTH = SCREEN_WIDTH * 0.8;
@@ -30,6 +38,36 @@ interface Props {
   onNewSession: () => void;
   onEditPrompt?: () => void;
   onDeleteWorkspace?: (projectId: string) => void;
+  settings: AppSettings;
+  onBindLinkedWorkspace: (args: {
+    projectId: string;
+    displayName?: string;
+    path: string;
+    allowWeakDuplicate?: boolean;
+  }) => Promise<LinkedWorkspaceImportResponse>;
+  onInspectLinkedSource: (projectId: string) => Promise<WorkspaceSourceStatusResponse>;
+  onCleanupLegacyWorkspace: (
+    projectId: string,
+    legacyProjectId: string
+  ) => Promise<WorkspaceLegacyCleanupResponse>;
+  onTestGitCredential: (args: {
+    profile: GitCredentialProfile;
+    repositoryUrl: string;
+    capability?: "read" | "write";
+  }) => Promise<GitCredentialResponse>;
+  onImportGitWorkspace: (args: {
+    projectId: string;
+    displayName?: string;
+    repositoryUrl: string;
+    profile: GitCredentialProfile;
+    branch?: string;
+  }) => Promise<LinkedWorkspaceImportResponse>;
+  onRunGitWorkspaceOperation: (args: {
+    projectId: string;
+    operation: "status" | "pull" | "commit" | "push";
+    profile: GitCredentialProfile;
+    commitMessage?: string;
+  }) => Promise<GitOperationResponse>;
 }
 
 export default function SessionDrawer({
@@ -40,6 +78,13 @@ export default function SessionDrawer({
   onNewSession,
   onEditPrompt,
   onDeleteWorkspace,
+  settings,
+  onBindLinkedWorkspace,
+  onInspectLinkedSource,
+  onCleanupLegacyWorkspace,
+  onTestGitCredential,
+  onImportGitWorkspace,
+  onRunGitWorkspaceOperation,
 }: Props) {
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
@@ -143,29 +188,26 @@ export default function SessionDrawer({
   };
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="none"
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
       <View style={styles.overlay}>
         {/* Backdrop */}
-        <TouchableOpacity
-          style={styles.backdrop}
-          activeOpacity={1}
-          onPress={onClose}
-        />
+        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
 
         {/* Drawer */}
-        <Animated.View
-          style={[
-            styles.drawer,
-            { transform: [{ translateX: slideAnim }] },
-          ]}
-        >
+        <Animated.View style={[styles.drawer, { transform: [{ translateX: slideAnim }] }]}>
           {/* Project Selector */}
-          <ProjectDrawer onEditPrompt={onEditPrompt} onDeleteWorkspace={onDeleteWorkspace} />
+          <ProjectDrawer
+            monitoringEnabled={visible}
+            onEditPrompt={onEditPrompt}
+            onDeleteWorkspace={onDeleteWorkspace}
+            settings={settings}
+            onBindLinkedWorkspace={onBindLinkedWorkspace}
+            onInspectLinkedSource={onInspectLinkedSource}
+            onCleanupLegacyWorkspace={onCleanupLegacyWorkspace}
+            onTestGitCredential={onTestGitCredential}
+            onImportGitWorkspace={onImportGitWorkspace}
+            onRunGitWorkspaceOperation={onRunGitWorkspaceOperation}
+          />
 
           {/* Divider */}
           <View style={styles.divider} />

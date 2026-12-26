@@ -1,4 +1,7 @@
 // Define local events so useAgent can listen to them
+import type { MachineInfoType } from "@pocket-code/wire";
+import type { DaemonEncryptionKey } from "./credentialCrypto";
+
 export type RelayEvent =
   | { type: "open" }
   | { type: "close"; code: number; reason: string }
@@ -14,6 +17,19 @@ export interface RelayClientOptions {
   token?: string;
   /** 配对成功后由宿主持久化 token(RN: updateSettings 包装;Web: localStorage) */
   onTokenPersist?: (token: string, machineId: string) => void;
+  /** TOFU pin loaded from secure settings; key changes require explicit re-pairing. */
+  pinnedEncryptionKey?: DaemonEncryptionKey;
+  onEncryptionKeyPersist?: (key: DaemonEncryptionKey, machineId: string) => void;
+}
+
+export interface PairDeviceResult {
+  success: boolean;
+  token?: string;
+  error?: string;
+  machineId?: string;
+  machineName?: string;
+  publicKey?: string;
+  keyId?: string;
 }
 
 /**
@@ -23,7 +39,10 @@ export interface RelayClientOptions {
  */
 export class RelayClient {
   private ws: WebSocket | null = null;
-  private pendingRequests = new Map<string, { resolve: (val: any) => void; reject: (err: any) => void }>();
+  private pendingRequests = new Map<
+    string,
+    { resolve: (val: any) => void; reject: (err: any) => void }
+  >();
 
   public onopen?: () => void;
   public onmessage?: (event: { data: string }) => void;
@@ -57,7 +76,14 @@ export class RelayClient {
           case "relay-response":
           case "relay-stream": {
             // Unpack and emit as though it was a direct message
-            this.onmessage?.({ data: JSON.stringify(raw.payload) });
+            const payload = raw.payload as Record<string, unknown>;
+            const correlatedPayload =
+              payload?.type === "error" &&
+              typeof payload.error === "string" &&
+              payload.turnId === undefined
+                ? { ...payload, turnId: raw.requestId }
+                : payload;
+            this.onmessage?.({ data: JSON.stringify(correlatedPayload) });
             break;
           }
 
@@ -65,8 +91,13 @@ export class RelayClient {
           case "pair-response": {
             const req = this.pendingRequests.get("pairing");
             if (req) {
-              req.resolve(raw);
               this.pendingRequests.delete("pairing");
+              try {
+                this.pinPairingKey(raw as PairDeviceResult);
+                req.resolve(raw);
+              } catch (error) {
+                req.reject(error);
+              }
             }
             break;
           }
@@ -125,15 +156,15 @@ export class RelayClient {
   /**
    * Transparently wrap the business message in a RelayEnvelope and send it.
    */
-  public send(data: string) {
+  public send(data: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       console.warn("[RelayClient] Cannot send: socket not open");
-      return;
+      return false;
     }
 
     if (!this.opts.token || !this.opts.machineId) {
       console.error("[RelayClient] Cannot send: missing token or machineId. Must pair first.");
-      return;
+      return false;
     }
 
     try {
@@ -141,7 +172,12 @@ export class RelayClient {
 
       // Use the requestId from the payload if it has one (like tool-exec),
       // otherwise generate a transient one for tracking.
-      const requestId = payload.callId || payload._reqId || `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const requestId =
+        payload.turnId ||
+        payload.activeTurnId ||
+        payload.callId ||
+        payload._reqId ||
+        `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
       const envelope = {
         type: "relay-request",
@@ -152,15 +188,17 @@ export class RelayClient {
       };
 
       this.ws.send(JSON.stringify(envelope));
+      return true;
     } catch (err) {
       console.error("[RelayClient] Failed to prepare envelope:", err);
+      return false;
     }
   }
 
   // ── Specific Protocol Commands ──────────────────────────────────────────
 
   /** Fetch online machines from relay */
-  public getOnlineMachines(): Promise<Array<any>> {
+  public getOnlineMachines(): Promise<MachineInfoType[]> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return reject(new Error("Socket not open"));
@@ -181,7 +219,7 @@ export class RelayClient {
   }
 
   /** Initiate pairing flow */
-  public pairDevice(pairingCode: string, targetMachineId?: string): Promise<{ success: boolean; token?: string; error?: string; machineId?: string; machineName?: string }> {
+  public pairDevice(pairingCode: string, targetMachineId?: string): Promise<PairDeviceResult> {
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return reject(new Error("Socket not open"));
@@ -197,13 +235,15 @@ export class RelayClient {
         }
       }, 10000);
 
-      this.ws.send(JSON.stringify({
-        type: "pair-request",
-        pairingCode,
-        deviceId: this.opts.deviceId,
-        deviceName: this.opts.deviceName,
-        machineId: targetMachineId,
-      }));
+      this.ws.send(
+        JSON.stringify({
+          type: "pair-request",
+          pairingCode,
+          deviceId: this.opts.deviceId,
+          deviceName: this.opts.deviceName,
+          machineId: targetMachineId,
+        })
+      );
     });
   }
 
@@ -212,6 +252,32 @@ export class RelayClient {
     this.opts.token = token;
     this.opts.machineId = machineId;
     this.opts.onTokenPersist?.(token, machineId);
+  }
+
+  private pinPairingKey(response: PairDeviceResult): void {
+    if (!response.success) return;
+    const hasPublicKey = typeof response.publicKey === "string" && response.publicKey.length > 0;
+    const hasKeyId = typeof response.keyId === "string" && response.keyId.length > 0;
+    if (hasPublicKey !== hasKeyId)
+      throw new Error("Daemon returned incomplete encryption key metadata");
+
+    const pinned = this.opts.pinnedEncryptionKey;
+    if (pinned) {
+      if (
+        !hasPublicKey ||
+        pinned.keyId !== response.keyId ||
+        pinned.publicKey !== response.publicKey
+      ) {
+        throw new Error("Daemon encryption key changed; remove the pinned device and pair again");
+      }
+      return;
+    }
+    if (hasPublicKey && hasKeyId && response.machineId) {
+      this.opts.onEncryptionKeyPersist?.(
+        { publicKey: response.publicKey!, keyId: response.keyId! },
+        response.machineId
+      );
+    }
   }
 }
 

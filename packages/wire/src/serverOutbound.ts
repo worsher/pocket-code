@@ -5,6 +5,12 @@
 
 import { z } from "zod";
 import { AgentEvent } from "./agentEvent.js";
+import {
+  WorkspaceImportSource,
+  WorkspaceProjectCatalogEntry,
+  WorkspaceSessionScope,
+} from "./workspace.js";
+import { GitWorkspaceOperation } from "./messages.js";
 
 export const AuthMsg = z.object({
   type: z.literal("auth"),
@@ -14,10 +20,26 @@ export const AuthMsg = z.object({
 
 export const SessionMsg = z.object({
   type: z.literal("session"),
+  /** Present only when both sides negotiate Workspace Storage v2. */
+  workspaceProtocolVersion: z.literal(2).optional(),
+  workspaceScope: WorkspaceSessionScope.optional(),
+  workspaceCatalog: z.array(WorkspaceProjectCatalogEntry).optional(),
   sessionId: z.string(),
   projectId: z.string(),
   workspace: z.string(),
   // P14:事件流游标(缓冲世代 + 当前最高 seq),客户端据此协商补发
+  eventEpoch: z.string().optional(),
+  currentSeq: z.number().int().nonnegative().optional(),
+  /** New servers send true while replay frames are still following this ack. */
+  backlogPending: z.literal(true).optional(),
+  /** Ordinary message streams from this server always carry a stable turnId. */
+  turnCorrelationVersion: z.literal(1).optional(),
+});
+
+/** Sent after reconnect backlog delivery so clients can safely start new turns. */
+export const SessionReadyMsg = z.object({
+  type: z.literal("session-ready"),
+  sessionId: z.string(),
   eventEpoch: z.string().optional(),
   currentSeq: z.number().int().nonnegative().optional(),
 });
@@ -63,8 +85,18 @@ export const FileContentMsg = z
 export const SyncManifestMsg = z.object({
   type: z.literal("sync-manifest"),
   commit: z.string(),
+  /** Canonical cross-platform content snapshot (not a Git commit ID). */
+  snapshot: z.string().length(64),
   parent: z.string().nullable().optional(),
-  files: z.array(z.object({ path: z.string(), status: z.enum(["A", "M", "D"]) })),
+  full: z.boolean(),
+  files: z.array(
+    z.object({
+      path: z.string(),
+      status: z.enum(["A", "M", "D"]),
+      size: z.number().int().nonnegative().optional(),
+      digest: z.string().length(32).optional(),
+    })
+  ),
   _reqId: z.string().optional(),
 });
 
@@ -75,6 +107,16 @@ export const SyncFileContentMsg = z.object({
   content: z.string().optional(),
   error: z.string().optional(),
   _reqId: z.string().optional(),
+});
+
+export const WorkspaceWriterReleasedMsg = z.object({
+  type: z.literal("workspace-writer-released"),
+  projectId: z.string().uuid(),
+  replicaId: z.string().uuid(),
+  success: z.boolean(),
+  workspaceGeneration: z.number().int().positive().optional(),
+  error: z.string().optional(),
+  _reqId: z.string(),
 });
 
 export const SessionsListMsg = z.object({
@@ -95,9 +137,94 @@ export const ProjectWorkspaceDeletedMsg = z.object({
   error: z.string().optional(),
 });
 
+export const WorkspaceImportResultMsg = z.object({
+  type: z.literal("workspace-import-result"),
+  _reqId: z.string(),
+  status: z.enum(["imported", "confirmation-required", "blocked", "error"]),
+  existingProjectId: z.string().uuid().optional(),
+  project: WorkspaceProjectCatalogEntry.optional(),
+  importSource: WorkspaceImportSource.optional(),
+  error: z.string().optional(),
+});
+
+export const WorkspaceSourceStatusMsg = z.object({
+  type: z.literal("workspace-source-status"),
+  _reqId: z.string(),
+  projectId: z.string().uuid(),
+  state: z.enum(["available", "permission-lost", "moved", "missing", "replaced", "unsupported"]),
+  checkedAt: z.number().int().nonnegative(),
+  canonicalLocator: z.string().optional(),
+  resolvedLocator: z.string().optional(),
+  stableFileId: z.string().optional(),
+  error: z.string().optional(),
+});
+
+export const WorkspaceLegacyCleanedMsg = z.object({
+  type: z.literal("workspace-legacy-cleaned"),
+  _reqId: z.string(),
+  projectId: z.string().uuid(),
+  legacyProjectId: z.string(),
+  success: z.boolean(),
+  cleaned: z.boolean(),
+  error: z.string().optional(),
+});
+
+export const GitRpcErrorCode = z.enum([
+  "auth_required",
+  "credential_not_found",
+  "permission_denied",
+  "token_expired",
+  "host_mismatch",
+  "tls_error",
+  "repo_not_found",
+  "network_error",
+  "dirty_worktree",
+  "conflict",
+  "non_fast_forward",
+  "unsupported",
+  "invalid_request",
+  "encryption_required",
+  "encryption_key_mismatch",
+  "decryption_failed",
+  "internal_error",
+]);
+
+export const GitRpcError = z.object({
+  code: GitRpcErrorCode,
+  message: z.string().min(1).max(4096),
+  retryable: z.boolean().optional(),
+});
+
+export const GitCredentialResultMsg = z.object({
+  type: z.literal("git-credential-result"),
+  _reqId: z.string().min(1).max(128),
+  credentialProfileId: z.string().min(1).max(128),
+  operation: z.enum(["upsert", "test", "delete"]),
+  success: z.boolean(),
+  capabilities: z
+    .object({
+      read: z.boolean(),
+      write: z.boolean(),
+    })
+    .optional(),
+  error: GitRpcError.optional(),
+});
+
+export const GitOperationResultMsg = z.object({
+  type: z.literal("git-operation-result"),
+  _reqId: z.string().min(1).max(128),
+  projectId: z.string().uuid(),
+  operation: GitWorkspaceOperation,
+  success: z.boolean(),
+  head: z.string().min(1).max(128).optional(),
+  summary: z.string().max(4096).optional(),
+  error: GitRpcError.optional(),
+});
+
 export const ServerErrorMsg = z.object({
   type: z.literal("error"),
   error: z.string(),
+  _reqId: z.string().optional(),
 });
 
 /** server → App 的一切出站消息(流式 AgentEvent ∪ 控制响应) */
@@ -105,15 +232,26 @@ export const ServerOutbound = z.union([
   AgentEvent,
   AuthMsg,
   SessionMsg,
+  SessionReadyMsg,
   QuotaMsg,
   FileListMsg,
   FileContentMsg,
   SyncManifestMsg,
   SyncFileContentMsg,
+  WorkspaceWriterReleasedMsg,
   SessionsListMsg,
   SessionDeletedMsg,
   ProjectWorkspaceDeletedMsg,
+  WorkspaceImportResultMsg,
+  WorkspaceSourceStatusMsg,
+  WorkspaceLegacyCleanedMsg,
+  GitCredentialResultMsg,
+  GitOperationResultMsg,
   ServerErrorMsg,
   ResyncRequiredMsg,
 ]);
 export type ServerOutboundType = z.infer<typeof ServerOutbound>;
+export type GitRpcErrorCodeType = z.infer<typeof GitRpcErrorCode>;
+export type GitRpcErrorType = z.infer<typeof GitRpcError>;
+export type GitCredentialResultMsgType = z.infer<typeof GitCredentialResultMsg>;
+export type GitOperationResultMsgType = z.infer<typeof GitOperationResultMsg>;

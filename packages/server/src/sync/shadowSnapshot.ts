@@ -8,6 +8,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
+import {
+  assertWorkspacePathNotSensitive,
+  isSensitiveWorkspacePath,
+  SENSITIVE_GIT_EXCLUDES,
+} from "../sensitiveWorkspacePath.js";
 
 const exec = promisify(execFile);
 const SNAP_REF = "refs/pocket-code/worktree";
@@ -32,12 +38,23 @@ const DEFAULT_EXCLUDES = [
   "venv/",
   "*.log",
   ".DS_Store",
+  ...SENSITIVE_GIT_EXCLUDES,
 ];
-const EXCLUDE_MARKER = "# pocket-code shadow-snapshot defaults";
+const EXCLUDE_MARKER = "# pocket-code shadow-snapshot defaults v2";
+
+function shadowGitDir(repoDir: string, stateRoot?: string): string {
+  return stateRoot ? join(stateRoot, "shadow-snapshot", ".git") : join(repoDir, ".git");
+}
+
+function gitArgs(repoDir: string, args: string[], stateRoot?: string): string[] {
+  return stateRoot
+    ? [`--git-dir=${shadowGitDir(repoDir, stateRoot)}`, `--work-tree=${repoDir}`, ...args]
+    : args;
+}
 
 /** 幂等地把默认忽略写入 .git/info/exclude(保留用户已有内容)。 */
-async function ensureDefaultExcludes(repoDir: string): Promise<void> {
-  const infoDir = join(repoDir, ".git", "info");
+async function ensureDefaultExcludes(repoDir: string, stateRoot?: string): Promise<void> {
+  const infoDir = join(shadowGitDir(repoDir, stateRoot), "info");
   await mkdir(infoDir, { recursive: true });
   const excludePath = join(infoDir, "exclude");
   let current = "";
@@ -59,8 +76,13 @@ const IDENTITY_ENV: NodeJS.ProcessEnv = {
   GIT_COMMITTER_EMAIL: "pocket@local",
 };
 
-async function git(repoDir: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
-  const { stdout } = await exec("git", args, {
+async function git(
+  repoDir: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+  stateRoot?: string
+): Promise<string> {
+  const { stdout } = await exec("git", gitArgs(repoDir, args, stateRoot), {
     cwd: repoDir,
     env: env ? { ...process.env, ...env } : process.env,
     maxBuffer: MAX_BUFFER,
@@ -68,12 +90,30 @@ async function git(repoDir: string, args: string[], env?: NodeJS.ProcessEnv): Pr
   return stdout;
 }
 
-async function tryGit(repoDir: string, args: string[]): Promise<string | null> {
+async function tryGit(repoDir: string, args: string[], stateRoot?: string): Promise<string | null> {
   try {
-    return (await git(repoDir, args)).trim();
+    return (await git(repoDir, args, undefined, stateRoot)).trim();
   } catch {
     return null;
   }
+}
+
+async function snapshotHistoryContainsSensitivePaths(
+  repoDir: string,
+  commit: string,
+  stateRoot?: string
+): Promise<boolean> {
+  const output = await git(
+    repoDir,
+    ["log", "--format=", "--name-only", "-z", commit],
+    undefined,
+    stateRoot
+  );
+  return output
+    .split("\0")
+    .map((path) => path.replace(/^\n+|\n+$/g, ""))
+    .filter(Boolean)
+    .some(isSensitiveWorkspacePath);
 }
 
 export interface SnapshotResult {
@@ -89,13 +129,25 @@ export interface ChangedFile {
   status: ChangeStatus;
 }
 
+export interface SnapshotManifestFile {
+  path: string;
+  size: number;
+  /** Lower-case MD5 used only for transfer integrity, never for security. */
+  digest: string;
+}
+
+export interface SnapshotContentManifest {
+  snapshot: string;
+  files: SnapshotManifestFile[];
+}
+
 /**
  * 对 repoDir 的当前工作区做零污染快照,提交到 refs/pocket-code/worktree。
  * 捕获已跟踪改动 + 未跟踪非忽略文件;遵守 .gitignore。
  */
-export async function createSnapshot(repoDir: string): Promise<SnapshotResult> {
-  await ensureDefaultExcludes(repoDir);
-  const snapDir = join(repoDir, ".git", "pocket-code");
+export async function createSnapshot(repoDir: string, stateRoot?: string): Promise<SnapshotResult> {
+  await ensureDefaultExcludes(repoDir, stateRoot);
+  const snapDir = join(shadowGitDir(repoDir, stateRoot), "pocket-code");
   await mkdir(snapDir, { recursive: true });
   const snapIdx = join(snapDir, "snapidx");
   // 必须指向不存在的索引(git 自建新索引);清掉可能残留的索引与锁
@@ -104,14 +156,20 @@ export async function createSnapshot(repoDir: string): Promise<SnapshotResult> {
   const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: snapIdx };
 
   try {
-    await git(repoDir, ["add", "-A"], env);
-    const tree = (await git(repoDir, ["write-tree"], env)).trim();
-    const parent = await tryGit(repoDir, ["rev-parse", "--verify", "-q", SNAP_REF]);
+    await git(repoDir, ["add", "-A"], env, stateRoot);
+    const tree = (await git(repoDir, ["write-tree"], env, stateRoot)).trim();
+    let parent = await tryGit(repoDir, ["rev-parse", "--verify", "-q", SNAP_REF], stateRoot);
+    // A pre-v2 private ref may still point at a plaintext credential.  Make the
+    // next ref an orphan instead of keeping the sensitive commit reachable as
+    // an ancestor.  sync-file independently enforces the path policy too.
+    if (parent && (await snapshotHistoryContainsSensitivePaths(repoDir, parent, stateRoot))) {
+      parent = null;
+    }
     const commitArgs = ["commit-tree", tree];
     if (parent) commitArgs.push("-p", parent);
     commitArgs.push("-m", "pocket snapshot");
-    const commit = (await git(repoDir, commitArgs, IDENTITY_ENV)).trim();
-    await git(repoDir, ["update-ref", SNAP_REF, commit]);
+    const commit = (await git(repoDir, commitArgs, IDENTITY_ENV, stateRoot)).trim();
+    await git(repoDir, ["update-ref", SNAP_REF, commit], undefined, stateRoot);
     return { commit, parent: parent || null };
   } finally {
     await rm(snapIdx, { force: true });
@@ -125,33 +183,39 @@ export async function createSnapshot(repoDir: string): Promise<SnapshotResult> {
 export async function changedFiles(
   repoDir: string,
   fromCommit: string | null,
-  toCommit: string
+  toCommit: string,
+  stateRoot?: string
 ): Promise<ChangedFile[]> {
   if (!fromCommit) {
-    const out = await git(repoDir, ["ls-tree", "-r", "--name-only", toCommit]);
+    const out = await git(
+      repoDir,
+      ["ls-tree", "-r", "--name-only", toCommit],
+      undefined,
+      stateRoot
+    );
     return out
       .split("\n")
       .filter(Boolean)
+      .filter((path) => !isSensitiveWorkspacePath(path))
       .map((path) => ({ path, status: "A" as const }));
   }
   // -z: NUL 分隔,稳健处理含空格/特殊字符的路径。
   // --no-renames: 现代 git 默认对 --name-status 开启 rename/copy 检测,R<score>/C<score>
   // 记录在 -z 格式下是三段(status\0oldpath\0newpath),会破坏下面按二元组消费的解析循环。
   // 关掉后 rename 恒被拆成 D+A 两条两段式记录,与手机端按 A/M/D 三态 apply 的语义天然等价。
-  const out = await git(repoDir, [
-    "diff",
-    "--name-status",
-    "-z",
-    "--no-renames",
-    fromCommit,
-    toCommit,
-  ]);
+  const out = await git(
+    repoDir,
+    ["diff", "--name-status", "-z", "--no-renames", fromCommit, toCommit],
+    undefined,
+    stateRoot
+  );
   const parts = out.split("\0").filter(Boolean);
   const result: ChangedFile[] = [];
   // 格式: <status>\0<path>\0<status>\0<path>...
   for (let i = 0; i + 1 < parts.length; i += 2) {
     const code = parts[i];
     const path = parts[i + 1];
+    if (isSensitiveWorkspacePath(path)) continue;
     let status: ChangeStatus;
     if (code.startsWith("A")) {
       status = "A";
@@ -173,17 +237,59 @@ export async function changedFiles(
 export async function readSnapshotFile(
   repoDir: string,
   commit: string,
-  relPath: string
+  relPath: string,
+  stateRoot?: string
 ): Promise<Buffer> {
-  const { stdout } = await exec("git", ["show", `${commit}:${relPath}`], {
-    cwd: repoDir,
-    encoding: "buffer",
-    maxBuffer: MAX_BUFFER,
-  });
+  assertWorkspacePathNotSensitive(relPath);
+  const { stdout } = await exec(
+    "git",
+    gitArgs(repoDir, ["show", `${commit}:${relPath}`], stateRoot),
+    {
+      cwd: repoDir,
+      encoding: "buffer",
+      maxBuffer: MAX_BUFFER,
+    }
+  );
   return stdout as Buffer;
 }
 
+/**
+ * Builds a platform-neutral content snapshot for replica comparison. Git commit
+ * IDs cannot be recomputed by the mobile filesystem, so synchronization uses a
+ * sorted path/size/MD5 manifest and hashes that manifest with SHA-256.
+ */
+export async function describeSnapshot(
+  repoDir: string,
+  commit: string,
+  stateRoot?: string
+): Promise<SnapshotContentManifest> {
+  const output = await git(
+    repoDir,
+    ["ls-tree", "-r", "-z", "--name-only", commit],
+    undefined,
+    stateRoot
+  );
+  const paths = output
+    .split("\0")
+    .filter(Boolean)
+    .filter((path) => !isSensitiveWorkspacePath(path))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const files: SnapshotManifestFile[] = [];
+  for (const path of paths) {
+    const content = await readSnapshotFile(repoDir, commit, path, stateRoot);
+    files.push({
+      path,
+      size: content.byteLength,
+      digest: createHash("md5").update(content).digest("hex"),
+    });
+  }
+  return {
+    snapshot: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    files,
+  };
+}
+
 /** 删除私有快照 ref(清理同步痕迹,不影响用户分支)。 */
-export async function clearSnapshots(repoDir: string): Promise<void> {
-  await tryGit(repoDir, ["update-ref", "-d", SNAP_REF]);
+export async function clearSnapshots(repoDir: string, stateRoot?: string): Promise<void> {
+  await tryGit(repoDir, ["update-ref", "-d", SNAP_REF], stateRoot);
 }

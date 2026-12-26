@@ -1,12 +1,18 @@
 // ── File Upload / Download ──────────────────────────────
 
 import type { IncomingMessage, ServerResponse } from "http";
-import { createReadStream, existsSync, statSync, readdirSync } from "fs";
-import { join, resolve, basename, extname, relative } from "path";
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from "fs";
+import { join, basename, extname, relative } from "path";
 import { mkdir, writeFile, readFile, stat as fsStat } from "fs/promises";
 import { verifyToken } from "./auth.js";
 import { getSession } from "./db.js";
-import { getWorkspaceRoot } from "./tools.js";
+import { getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
+import { resolveWorkspaceEntryChecked } from "./workspacePath.js";
+import { isUuid, type WorkspaceHandle } from "@pocket-code/workspace-core";
+import {
+  assertWorkspacePathNotSensitive,
+  isSensitiveWorkspacePath,
+} from "./sensitiveWorkspacePath.js";
 
 const MAX_UPLOAD_SIZE = parseInt(process.env.MAX_UPLOAD_SIZE || "52428800", 10); // 50MB
 const MAX_SYNC_SIZE = 50 * 1024 * 1024; // 50MB total for workspace sync
@@ -25,8 +31,19 @@ function sendJson(res: ServerResponse, status: number, data: unknown) {
 }
 
 /** Resolve workspace path from session, using project-aware getWorkspaceRoot */
-function resolveWorkspace(sessionId: string, projectId?: string): string {
-  return getWorkspaceRoot(sessionId, projectId || undefined);
+function resolveWorkspace(
+  sessionId: string,
+  userId: string,
+  projectId?: string
+): string | WorkspaceHandle {
+  if (projectId && isUuid(projectId)) {
+    return getWorkspaceHandle({ sessionId, userId, projectId });
+  }
+  return getWorkspaceRoot({ sessionId, userId, projectId: projectId || undefined });
+}
+
+function worktreeRoot(target: string | WorkspaceHandle): string {
+  return typeof target === "string" ? target : target.worktreeRoot;
 }
 
 // ── Upload ───────────────────────────────────────────────
@@ -37,10 +54,7 @@ function resolveWorkspace(sessionId: string, projectId?: string): string {
  * Headers: Authorization: Bearer <token>
  * Query: ?sessionId=xxx&path=xxx (target path in workspace)
  */
-export async function handleFileUpload(
-  req: IncomingMessage,
-  res: ServerResponse
-): Promise<void> {
+export async function handleFileUpload(req: IncomingMessage, res: ServerResponse): Promise<void> {
   // Auth check
   const token = getAuthToken(req);
   if (!token) {
@@ -73,6 +87,21 @@ export async function handleFileUpload(
     return;
   }
 
+  // Determine and validate the destination before accepting an arbitrary body.
+  let fileName = url.searchParams.get("fileName") || "upload";
+  const disposition = req.headers["content-disposition"];
+  if (disposition) {
+    const match = disposition.match(/filename="?([^";\n]+)"?/);
+    if (match) fileName = match[1];
+  }
+  const relativeTarget = [targetPath, fileName].filter(Boolean).join("/");
+  try {
+    assertWorkspacePathNotSensitive(relativeTarget);
+  } catch {
+    sendJson(res, 400, { error: "Sensitive workspace path is not writable" });
+    return;
+  }
+
   // Read raw body
   const chunks: Buffer[] = [];
   let totalSize = 0;
@@ -98,19 +127,16 @@ export async function handleFileUpload(
 
   const body = Buffer.concat(chunks);
 
-  // Determine file name from Content-Disposition or query param
-  let fileName = url.searchParams.get("fileName") || "upload";
-  const disposition = req.headers["content-disposition"];
-  if (disposition) {
-    const match = disposition.match(/filename="?([^";\n]+)"?/);
-    if (match) fileName = match[1];
-  }
-
   // Resolve workspace using project-aware path (consistent with tools.ts)
-  const workspace = resolveWorkspace(sessionId, session.projectId);
-  const fullTarget = resolve(workspace, targetPath, fileName);
-
-  if (!fullTarget.startsWith(resolve(workspace))) {
+  const workspace = worktreeRoot(resolveWorkspace(sessionId, auth.userId, session.projectId));
+  let fullTarget: string;
+  try {
+    fullTarget = await resolveWorkspaceEntryChecked(
+      workspace,
+      relativeTarget,
+      { allowMissing: true }
+    );
+  } catch {
     sendJson(res, 400, { error: "Invalid path (path traversal detected)" });
     return;
   }
@@ -159,6 +185,12 @@ export async function handleFileDownload(
     sendJson(res, 400, { error: "sessionId and path are required" });
     return;
   }
+  try {
+    assertWorkspacePathNotSensitive(filePath);
+  } catch {
+    sendJson(res, 404, { error: "File not found" });
+    return;
+  }
 
   // Find session workspace
   const session = getSession(sessionId);
@@ -172,11 +204,11 @@ export async function handleFileDownload(
   }
 
   // Resolve workspace using project-aware path (consistent with tools.ts)
-  const workspace = resolveWorkspace(sessionId, session.projectId);
-  const fullPath = resolve(workspace, filePath);
-
-  // Prevent path traversal
-  if (!fullPath.startsWith(resolve(workspace))) {
+  const workspace = worktreeRoot(resolveWorkspace(sessionId, auth.userId, session.projectId));
+  let fullPath: string;
+  try {
+    fullPath = await resolveWorkspaceEntryChecked(workspace, filePath, { allowMissing: true });
+  } catch {
     sendJson(res, 400, { error: "Invalid path" });
     return;
   }
@@ -223,18 +255,48 @@ export async function handleFileDownload(
 
 /** Binary file extensions that should be base64 encoded */
 const BINARY_EXTS = new Set([
-  ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
-  ".pdf", ".zip", ".gz", ".tar", ".7z", ".rar",
-  ".woff", ".woff2", ".ttf", ".eot", ".otf",
-  ".mp3", ".mp4", ".wav", ".ogg", ".webm",
-  ".exe", ".dll", ".so", ".dylib",
-  ".sqlite", ".db",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".bmp",
+  ".ico",
+  ".webp",
+  ".pdf",
+  ".zip",
+  ".gz",
+  ".tar",
+  ".7z",
+  ".rar",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".eot",
+  ".otf",
+  ".mp3",
+  ".mp4",
+  ".wav",
+  ".ogg",
+  ".webm",
+  ".exe",
+  ".dll",
+  ".so",
+  ".dylib",
+  ".sqlite",
+  ".db",
 ]);
 
 /** Directories to skip during sync */
 const SKIP_DIRS = new Set([
-  "node_modules", ".git", ".next", "dist", "build", ".cache",
-  "__pycache__", ".venv", "venv",
+  "node_modules",
+  ".git",
+  ".next",
+  "dist",
+  "build",
+  ".cache",
+  "__pycache__",
+  ".venv",
+  "venv",
 ]);
 
 interface SyncFile {
@@ -260,6 +322,7 @@ function collectFiles(
 
     const fullPath = join(dir, entry.name);
     const relPath = relative(baseDir, fullPath);
+    if (isSensitiveWorkspacePath(relPath)) continue;
 
     if (entry.isDirectory()) {
       collectFiles(fullPath, baseDir, files, sizeAccumulator);
@@ -276,10 +339,8 @@ function collectFiles(
       const isBinary = BINARY_EXTS.has(ext);
 
       try {
-        const raw = require("fs").readFileSync(fullPath);
-        const content = isBinary
-          ? raw.toString("base64")
-          : raw.toString("utf8");
+        const raw = readFileSync(fullPath);
+        const content = isBinary ? raw.toString("base64") : raw.toString("utf8");
 
         sizeAccumulator.total += fileStat.size;
         files.push({
@@ -324,7 +385,7 @@ export async function handleWorkspaceSync(
   }
 
   // Use project-level workspace (sessionId empty since we want project root)
-  const workspace = getWorkspaceRoot("", projectId);
+  const workspace = worktreeRoot(resolveWorkspace("", auth.userId, projectId));
 
   if (!existsSync(workspace)) {
     sendJson(res, 404, { error: "Workspace not found" });

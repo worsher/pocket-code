@@ -1,5 +1,8 @@
-import { Paths, File, Directory } from "expo-file-system";
+import { File, Directory } from "expo-file-system";
 import * as LegacyFS from "expo-file-system/legacy";
+import { requireNativeModule } from "expo-modules-core";
+import { normalizeWorkspaceRelativePath } from "@pocket-code/workspace-core";
+import type { WorkspaceHandle } from "@pocket-code/workspace-core";
 import { exec as localExec, startBackgroundExec } from "./localExecutor";
 import { killProcess } from "./processManager";
 import type { AppSettings } from "../store/settings";
@@ -22,18 +25,27 @@ import {
  * Default workspace: Paths.document + "workspace/"
  */
 
-function getWorkspaceDir(workspaceRoot?: string): Directory {
-  if (workspaceRoot) {
-    return new Directory(workspaceRoot);
+export type MobileWorkspaceTarget =
+  | string
+  | (Pick<WorkspaceHandle, "worktreeRoot"> &
+      Partial<Pick<WorkspaceHandle, "capabilities" | "generation">>);
+
+function assertWorkspaceCapability(
+  target: MobileWorkspaceTarget,
+  capability: keyof WorkspaceHandle["capabilities"]
+): void {
+  if (typeof target !== "string" && target.capabilities?.[capability] === false) {
+    throw new Error(`Workspace replica does not have ${capability} capability in this writer mode`);
   }
-  return new Directory(Paths.document, "workspace");
 }
 
-/** Get the project-specific workspace root URI. */
-export function getProjectWorkspaceRoot(projectId?: string): string | undefined {
-  if (!projectId || projectId === "default") return undefined;
-  const dir = new Directory(Paths.document, "workspace", projectId);
-  return dir.uri;
+export function getMobileWorkspaceRoot(target: MobileWorkspaceTarget): string {
+  if (typeof target === "string") return target;
+  return target.worktreeRoot;
+}
+
+function getWorkspaceDir(target: MobileWorkspaceTarget): Directory {
+  return new Directory(getMobileWorkspaceRoot(target));
 }
 
 /** Ensure workspace directory exists */
@@ -43,29 +55,57 @@ function ensureWorkspace(dir: Directory): void {
   }
 }
 
-/** Resolve a relative path against the workspace root directory */
-function resolveDir(root: Directory, relativePath: string): Directory {
-  if (relativePath === "." || relativePath === "") return root;
-  // Prevent directory traversal
-  const normalized = relativePath.replace(/\.\.\//g, "");
-  return new Directory(root, normalized);
+function nativePathFromFileUri(uri: string): string {
+  if (!uri.startsWith("file://")) {
+    throw new Error("Workspace file access requires an app-private file URI");
+  }
+  return decodeURIComponent(uri.slice("file://".length)).replace(/\/$/, "");
 }
 
-function resolveFile(root: Directory, relativePath: string): File {
-  const normalized = relativePath.replace(/\.\.\//g, "");
-  return new File(root, normalized);
+async function resolveCanonicalWorkspaceUri(
+  root: Directory,
+  relativePath: string,
+  allowMissing: boolean
+): Promise<string> {
+  const normalized = normalizeWorkspaceRelativePath(relativePath);
+  const module = requireNativeModule("PocketTerminalModule");
+  const canonicalPath = await module.resolveWorkspacePath(
+    nativePathFromFileUri(root.uri),
+    normalized === "." ? "" : normalized,
+    allowMissing
+  );
+  if (typeof canonicalPath !== "string" || !canonicalPath.startsWith("/")) {
+    throw new Error("Native workspace path validation returned an invalid path");
+  }
+  return `file://${canonicalPath}`;
+}
+
+/** Resolve a relative path against the workspace root directory. */
+async function resolveDir(root: Directory, relativePath: string): Promise<Directory> {
+  return new Directory(await resolveCanonicalWorkspaceUri(root, relativePath, false));
+}
+
+async function resolveFile(
+  root: Directory,
+  relativePath: string,
+  allowMissing: boolean
+): Promise<File> {
+  const normalized = normalizeWorkspaceRelativePath(relativePath);
+  if (normalized === ".") throw new Error("A file path is required");
+  return new File(await resolveCanonicalWorkspaceUri(root, normalized, allowMissing));
 }
 
 /** List files and directories at a given path */
 export async function listLocalFiles(
-  relativePath: string = ".",
-  workspaceRoot?: string
+  relativePath: string,
+  workspaceTarget: MobileWorkspaceTarget
 ): Promise<{ success: boolean; items?: { name: string; type: string }[]; error?: string }> {
   try {
-    const root = getWorkspaceDir(workspaceRoot);
+    assertWorkspaceCapability(workspaceTarget, "read");
+    const root = getWorkspaceDir(workspaceTarget);
     ensureWorkspace(root);
 
-    const targetDir = resolveDir(root, relativePath);
+    const targetDir = await resolveDir(root, relativePath);
     if (!targetDir.exists) {
       return { success: false, error: "Directory does not exist" };
     }
@@ -85,11 +125,12 @@ export async function listLocalFiles(
 /** Read file content at a given path */
 export async function readLocalFile(
   relativePath: string,
-  workspaceRoot?: string
+  workspaceTarget: MobileWorkspaceTarget
 ): Promise<{ success: boolean; content?: string; error?: string }> {
   try {
-    const root = getWorkspaceDir(workspaceRoot);
-    const file = resolveFile(root, relativePath);
+    assertWorkspaceCapability(workspaceTarget, "read");
+    const root = getWorkspaceDir(workspaceTarget);
+    const file = await resolveFile(root, relativePath, false);
 
     if (!file.exists) {
       return { success: false, error: "File does not exist" };
@@ -106,13 +147,14 @@ export async function readLocalFile(
 export async function writeLocalFile(
   relativePath: string,
   content: string,
-  workspaceRoot?: string
+  workspaceTarget: MobileWorkspaceTarget
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const root = getWorkspaceDir(workspaceRoot);
+    assertWorkspaceCapability(workspaceTarget, "write");
+    const root = getWorkspaceDir(workspaceTarget);
     ensureWorkspace(root);
 
-    const file = resolveFile(root, relativePath);
+    const file = await resolveFile(root, relativePath, true);
 
     // Ensure parent directory exists
     const parentDir = file.parentDirectory;
@@ -138,13 +180,14 @@ export async function writeLocalFile(
 export async function writeLocalFileBase64(
   relativePath: string,
   base64: string,
-  workspaceRoot?: string
+  workspaceTarget: MobileWorkspaceTarget
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const root = getWorkspaceDir(workspaceRoot);
+    assertWorkspaceCapability(workspaceTarget, "write");
+    const root = getWorkspaceDir(workspaceTarget);
     ensureWorkspace(root);
 
-    const file = resolveFile(root, relativePath);
+    const file = await resolveFile(root, relativePath, true);
     const parentDir = file.parentDirectory;
     if (!parentDir.exists) {
       parentDir.create({ idempotent: true });
@@ -158,14 +201,30 @@ export async function writeLocalFileBase64(
   }
 }
 
+export async function readLocalFileBase64(
+  relativePath: string,
+  workspaceTarget: MobileWorkspaceTarget
+): Promise<{ success: boolean; content?: string; error?: string }> {
+  try {
+    assertWorkspaceCapability(workspaceTarget, "read");
+    const root = getWorkspaceDir(workspaceTarget);
+    const file = await resolveFile(root, relativePath, false);
+    if (!file.exists) return { success: false, error: "File does not exist" };
+    return { success: true, content: await file.base64() };
+  } catch (err: any) {
+    return { success: false, error: err.message };
+  }
+}
+
 /** Delete a file at a given path (idempotent — missing file is a no-op). */
 export async function deleteLocalFile(
   relativePath: string,
-  workspaceRoot?: string
+  workspaceTarget: MobileWorkspaceTarget
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const root = getWorkspaceDir(workspaceRoot);
-    const file = resolveFile(root, relativePath);
+    assertWorkspaceCapability(workspaceTarget, "write");
+    const root = getWorkspaceDir(workspaceTarget);
+    const file = await resolveFile(root, relativePath, true);
     if (file.exists) {
       file.delete();
     }
@@ -183,71 +242,86 @@ export async function deleteLocalFile(
 export async function executeLocalTool(
   toolName: string,
   args: Record<string, unknown>,
-  settings?: AppSettings
+  settings: AppSettings | undefined,
+  workspaceTarget: MobileWorkspaceTarget,
+  credentialProfileId?: string
 ): Promise<unknown | null> {
+  const workspaceRoot = getMobileWorkspaceRoot(workspaceTarget);
   switch (toolName) {
     case "listFiles":
-      return listLocalFiles((args.path as string) || ".");
+      return listLocalFiles((args.path as string) || ".", workspaceTarget);
     case "readFile":
-      return readLocalFile(args.path as string);
+      return readLocalFile(args.path as string, workspaceTarget);
     case "writeFile":
-      return writeLocalFile(args.path as string, args.content as string);
+      return writeLocalFile(args.path as string, args.content as string, workspaceTarget);
     // ── Git tools ──
     case "gitClone":
+      assertWorkspaceCapability(workspaceTarget, "write");
       return gitClone(
         args.url as string,
         args.dir as string | undefined,
-        settings!
+        settings!,
+        workspaceRoot,
+        credentialProfileId
       );
     case "gitStatus":
-      return gitStatus(args.path as string | undefined);
+      assertWorkspaceCapability(workspaceTarget, "read");
+      return gitStatus(args.path as string | undefined, workspaceRoot);
     case "gitAdd":
-      return gitAdd(
-        args.filepath as string,
-        args.path as string | undefined
-      );
+      assertWorkspaceCapability(workspaceTarget, "write");
+      return gitAdd(args.filepath as string, args.path as string | undefined, workspaceRoot);
     case "gitCommit":
-      return gitCommit(
-        args.message as string,
-        args.path as string | undefined
-      );
+      assertWorkspaceCapability(workspaceTarget, "write");
+      return gitCommit(args.message as string, args.path as string | undefined, workspaceRoot);
     case "gitPush":
+      assertWorkspaceCapability(workspaceTarget, "write");
       return gitPush(
         settings!,
         args.path as string | undefined,
         args.remote as string | undefined,
-        args.branch as string | undefined
+        args.branch as string | undefined,
+        workspaceRoot,
+        credentialProfileId
       );
     case "gitPull":
+      assertWorkspaceCapability(workspaceTarget, "write");
       return gitPull(
         settings!,
         args.path as string | undefined,
         args.remote as string | undefined,
-        args.branch as string | undefined
+        args.branch as string | undefined,
+        workspaceRoot,
+        credentialProfileId
       );
     case "gitLog":
+      assertWorkspaceCapability(workspaceTarget, "read");
       return gitLog(
         args.path as string | undefined,
-        args.depth as number | undefined
+        args.depth as number | undefined,
+        workspaceRoot
       );
     case "gitBranch":
+      assertWorkspaceCapability(workspaceTarget, args.name ? "write" : "read");
       return gitBranch(
         args.name as string | undefined,
-        args.path as string | undefined
+        args.path as string | undefined,
+        workspaceRoot
       );
     case "gitCheckout":
-      return gitCheckout(
-        args.ref as string,
-        args.path as string | undefined
-      );
+      assertWorkspaceCapability(workspaceTarget, "write");
+      return gitCheckout(args.ref as string, args.path as string | undefined, workspaceRoot);
     case "runCommand": {
+      assertWorkspaceCapability(workspaceTarget, "execute");
       const cwd = (args.cwd as string | undefined) ?? undefined;
-      const result = await localExec(args.command as string, cwd, { timeout: 60_000 });
+      const result = await localExec(args.command as string, cwd, {
+        timeout: 60_000,
+        workspaceRoot,
+      });
       return result;
     }
     case "runInBackground": {
       const cwd = (args.cwd as string | undefined) ?? undefined;
-      const result = await startBackgroundExec(args.command as string, cwd);
+      const result = await startBackgroundExec(args.command as string, cwd, workspaceRoot);
       if (result.success) {
         return {
           success: true,
@@ -264,10 +338,4 @@ export async function executeLocalTool(
     default:
       return null; // Not supported locally
   }
-}
-
-/** Get the default workspace path */
-export function getDefaultWorkspace(): string {
-  const dir = new Directory(Paths.document, "workspace");
-  return dir.uri;
 }

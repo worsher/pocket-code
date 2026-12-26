@@ -7,6 +7,23 @@ import { dirname, join, isAbsolute, relative } from "node:path";
 import type { RuntimeBackend, ExecResult } from "@pocket-code/agent-core";
 import { isDockerEnabled, execInContainer } from "./docker.js";
 import { startManaged, stopManaged } from "./processRegistry.js";
+import { resolveWorkspaceRealPath } from "./workspaceRealPath.js";
+import type { WorkspaceHandle } from "@pocket-code/workspace-core";
+import {
+  assertWorkspacePathNotSensitive,
+  isSensitiveWorkspacePath,
+} from "./sensitiveWorkspacePath.js";
+import {
+  getGitCredentialVault,
+  GitCredentialVaultError,
+  type GitCredentialVault,
+} from "./gitCredentialVault.js";
+import {
+  atomicCloneGitRepository,
+  runGitWorkspaceOperation,
+  toGitRpcError,
+  type GitRpcErrorShape,
+} from "./gitRemote.js";
 
 const execAsync = promisify(exec);
 
@@ -15,6 +32,26 @@ interface NodeExecOpts {
   timeoutMs?: number;
   env?: Record<string, string>;
   isolateHome?: boolean;
+}
+
+export interface NodeGitCredentialContext {
+  userId: string;
+  credentialProfileId?: string;
+  /** 测试注入口；生产环境使用进程级加密 Vault。 */
+  credentialVault?: Pick<GitCredentialVault, "read">;
+}
+
+function credentialAwareGitError(error: unknown): GitRpcErrorShape {
+  if (error instanceof GitCredentialVaultError) {
+    if (error.code === "credential_not_found") {
+      return { code: "credential_not_found", message: "Git credential was not found" };
+    }
+    if (error.code === "invalid_profile") {
+      return { code: "invalid_request", message: error.message };
+    }
+    return { code: "internal_error", message: "Git credential vault is unavailable" };
+  }
+  return toGitRpcError(error);
 }
 
 /**
@@ -81,7 +118,14 @@ async function shellExec(
   }
 
   // Host mode
-  const cwd = resolveHostCwd(workspace, opts.cwd);
+  let cwd: string;
+  try {
+    cwd = await resolveWorkspaceRealPath(workspace, resolveHostCwd(workspace, opts.cwd), {
+      allowMissing: false,
+    });
+  } catch (error) {
+    return { stdout: "", stderr: errMessage(error), exitCode: 127 };
+  }
   const env: Record<string, string> = { ...(process.env as Record<string, string>), ...opts.env };
   if (opts.isolateHome) env.HOME = workspace;
 
@@ -131,31 +175,45 @@ function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function createNodeBackend(workspace: string, containerId?: string): RuntimeBackend {
-  return {
+export function createNodeBackend(
+  workspaceTarget: string | WorkspaceHandle,
+  containerId?: string,
+  gitCredentialContext?: NodeGitCredentialContext
+): RuntimeBackend {
+  const workspace =
+    typeof workspaceTarget === "string" ? workspaceTarget : workspaceTarget.worktreeRoot;
+  const backend: RuntimeBackend = {
     async readFile(path: string): Promise<string> {
-      return readFile(path, "utf-8");
+      assertWorkspacePathNotSensitive(path);
+      const target = await resolveWorkspaceRealPath(workspace, path, { allowMissing: false });
+      return readFile(target, "utf-8");
     },
 
     async writeFile(path: string, content: string): Promise<{ isNew: boolean }> {
+      assertWorkspacePathNotSensitive(path);
+      const target = await resolveWorkspaceRealPath(workspace, path, { allowMissing: true });
       let isNew = false;
       try {
-        await stat(path);
+        await stat(target);
       } catch {
         isNew = true;
       }
-      const dir = dirname(path);
+      const dir = dirname(target);
       await mkdir(dir, { recursive: true });
-      await writeFile(path, content, "utf-8");
+      await writeFile(target, content, "utf-8");
       return { isNew };
     },
 
     async listFiles(path: string): Promise<{ name: string; type: "file" | "dir" }[]> {
-      const entries = await readdir(path, { withFileTypes: true });
-      return entries.map((e) => ({
-        name: e.name,
-        type: e.isDirectory() ? "dir" : "file",
-      }));
+      assertWorkspacePathNotSensitive(path);
+      const target = await resolveWorkspaceRealPath(workspace, path, { allowMissing: false });
+      const entries = await readdir(target, { withFileTypes: true });
+      return entries
+        .filter((entry) => !isSensitiveWorkspacePath(join(path, entry.name)))
+        .map((e) => ({
+          name: e.name,
+          type: e.isDirectory() ? "dir" : "file",
+        }));
     },
 
     async exec(cmd: string, opts?: NodeExecOpts): Promise<ExecResult> {
@@ -167,7 +225,11 @@ export function createNodeBackend(workspace: string, containerId?: string): Runt
       // 不能传每次可能带子目录的解析结果，否则同 workspace 不同 cwd 的进程分不到一组。
       // host/容器两种 cwd 语义不同(见 resolveHostCwd/resolveContainerCwd 注释)，须分流各自算好透传，
       // 否则后台子进程实际工作目录从未设置，继承 daemon 自己的 cwd(pm2 启动目录=仓库根)。
-      const hostCwd = resolveHostCwd(workspace, opts?.cwd);
+      const hostCwd = await resolveWorkspaceRealPath(
+        workspace,
+        resolveHostCwd(workspace, opts?.cwd),
+        { allowMissing: false }
+      );
       const containerCwd = resolveContainerCwd(workspace, opts?.cwd);
       return startManaged(workspace, cmd, { containerId, cwd: hostCwd, containerCwd });
     },
@@ -175,4 +237,70 @@ export function createNodeBackend(workspace: string, containerId?: string): Runt
       await stopManaged(processId);
     },
   };
+
+  if (gitCredentialContext) {
+    backend.runCredentialAwareGit = async (tool, args) => {
+      try {
+        const profileId = gitCredentialContext.credentialProfileId;
+        if (!profileId) {
+          return {
+            success: false,
+            error: {
+              code: "credential_not_found",
+              message: "Bind and test a Git credential profile for this project",
+            },
+          };
+        }
+        const vault = gitCredentialContext.credentialVault ?? getGitCredentialVault();
+        const credential = await vault.read(gitCredentialContext.userId, profileId);
+
+        if (tool === "gitClone") {
+          const repositoryUrl = typeof args.url === "string" ? args.url : "";
+          const targetName = typeof args.dir === "string" ? args.dir : "repo";
+          if (!repositoryUrl) {
+            return {
+              success: false,
+              error: { code: "invalid_request", message: "An HTTPS repository URL is required" },
+            };
+          }
+          const targetWorkspace = await resolveWorkspaceRealPath(workspace, targetName, {
+            allowMissing: true,
+          });
+          const result = await atomicCloneGitRepository({
+            repositoryUrl,
+            credential,
+            targetWorkspace,
+          });
+          return { success: true, ...result };
+        }
+
+        const remote = typeof args.remote === "string" ? args.remote : undefined;
+        const branch = typeof args.branch === "string" ? args.branch : undefined;
+        if ((remote && remote !== "origin") || branch) {
+          return {
+            success: false,
+            error: {
+              code: "invalid_request",
+              message: "Credential-aware pull/push supports origin and the current branch only",
+            },
+          };
+        }
+        const repositoryPath =
+          typeof args.path === "string" && args.path ? args.path : workspace;
+        const repositoryWorkspace = await resolveWorkspaceRealPath(workspace, repositoryPath, {
+          allowMissing: false,
+        });
+        const result = await runGitWorkspaceOperation({
+          workspace: repositoryWorkspace,
+          operation: tool === "gitPull" ? "pull" : "push",
+          credential,
+        });
+        return { success: true, ...result };
+      } catch (error) {
+        return { success: false, error: credentialAwareGitError(error) };
+      }
+    };
+  }
+
+  return backend;
 }

@@ -13,19 +13,17 @@ import {
   Keyboard,
   Alert,
   type AppStateStatus,
+  type LayoutChangeEvent,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import {
-  SafeAreaProvider,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAgent, type Message, AVAILABLE_MODELS } from "./src/hooks/useAgent";
 import ChatMessage from "./src/components/ChatMessage";
 import ChatInput from "./src/components/ChatInput";
 import SettingsScreen from "./src/components/Settings/SettingsScreen";
 import SessionDrawer from "./src/components/SessionDrawer";
 import FileExplorer from "./src/components/FileExplorer";
-import { listLocalFiles, readLocalFile, writeLocalFile, getProjectWorkspaceRoot } from "./src/services/localFileSystem";
+import { listLocalFiles, readLocalFile, writeLocalFile } from "./src/services/localFileSystem";
 import QuickActions from "./src/components/QuickActions";
 import SearchDialog from "./src/components/SearchDialog";
 import TerminalScreen from "./src/components/TerminalScreen";
@@ -42,6 +40,9 @@ import { WorkspaceProvider, useWorkspace } from "./src/contexts/WorkspaceContext
 import ProjectPromptEditor from "./src/components/ProjectPromptEditor";
 import { requestNotificationPermissions } from "./src/services/notifications";
 import { tabsForPlatform } from "./src/utils/tabsForPlatform";
+import { getWorkspaceConnectionKey, usesRemoteWorkspace } from "./src/services/workspaceConnection";
+import { handoffProjectWriterLease } from "./src/store/projectCatalog";
+import { getKeyboardVerticalOffset } from "./src/utils/keyboardLayout";
 
 function MainScreen() {
   const insets = useSafeAreaInsets();
@@ -58,16 +59,17 @@ function MainScreen() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [headerHeight, setHeaderHeight] = useState(0);
 
   // Track keyboard visibility to hide tab bar
   useEffect(() => {
     const showSub = Keyboard.addListener(
       Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
-      () => setKeyboardVisible(true),
+      () => setKeyboardVisible(true)
     );
     const hideSub = Keyboard.addListener(
       Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
-      () => setKeyboardVisible(false),
+      () => setKeyboardVisible(false)
     );
     return () => {
       showSub.remove();
@@ -85,8 +87,15 @@ function MainScreen() {
     requestNotificationPermissions();
   }, []);
 
-  const { currentProject } = useProject();
-  const { pushFileChange, pendingFilePath, pendingPreviewUrl, clearPendingPreview } = useWorkspace();
+  const {
+    currentProject,
+    currentWorkspaceHandle,
+    currentWorkspaceRoot,
+    registerRemoteReplica,
+    handoffWriter,
+  } = useProject();
+  const { pushFileChange, pendingFilePath, pendingPreviewUrl, clearPendingPreview } =
+    useWorkspace();
 
   // Auto-switch to Files tab when navigateToFile is called from chat
   useEffect(() => {
@@ -104,19 +113,50 @@ function MainScreen() {
     }
   }, [pendingPreviewUrl, clearPendingPreview]);
 
-  const handleSaveSettings = useCallback(async (newSettings: AppSettings) => {
-    setSettings(newSettings);
+  const persistSettings = useCallback(async (newSettings: AppSettings) => {
     await saveSettings(newSettings);
+    setSettings(newSettings);
   }, []);
 
-  const handleFileChanged = useCallback((path: string, action: "created" | "modified" | "deleted") => {
-    pushFileChange({ path, action });
-  }, [pushFileChange]);
+  const reportedHandoffErrorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!settingsLoaded || !currentProject) return;
+    const remoteMode = usesRemoteWorkspace(settings);
+    const connectionKey = getWorkspaceConnectionKey(settings);
+    const targetReplicaId = remoteMode
+      ? currentProject.remoteReplicas
+          ?.filter((replica) => replica.connectionKey === connectionKey)
+          .sort((left, right) => right.updatedAt - left.updatedAt)[0]?.id
+      : currentProject.localReplica.id;
+    if (!targetReplicaId || currentProject.writerLease?.holderReplicaId === targetReplicaId) {
+      reportedHandoffErrorRef.current = null;
+      return;
+    }
+    const attemptKey = `${currentProject.id}:${currentProject.writerLease?.generation ?? 0}:${targetReplicaId}`;
+    void handoffWriter(currentProject.id, targetReplicaId).catch((error) => {
+      if (reportedHandoffErrorRef.current === attemptKey) return;
+      reportedHandoffErrorRef.current = attemptKey;
+      Alert.alert(
+        "写入模式尚未切换",
+        error instanceof Error
+          ? `${error.message}。请先在文件页解决同步冲突。`
+          : "请先在文件页解决同步冲突。"
+      );
+    });
+  }, [settingsLoaded, settings, currentProject, handoffWriter]);
+
+  const handleFileChanged = useCallback(
+    (path: string, action: "created" | "modified" | "deleted") => {
+      pushFileChange({ path, action });
+    },
+    [pushFileChange]
+  );
 
   const {
     messages,
     isConnected,
     isStreaming,
+    activeTurnId,
     streamingPhase,
     currentToolName,
     sessionId,
@@ -139,8 +179,90 @@ function MainScreen() {
     requestFileContent,
     requestSyncPull,
     requestSyncFile,
+    releaseWorkspaceWriter,
+    inspectWorkspaceSource,
+    cleanupLegacyWorkspace,
+    bindLinkedWorkspace,
+    upsertRemoteGitCredential,
+    testRemoteGitCredential,
+    deleteRemoteGitCredential,
+    importRemoteGitWorkspace,
+    runRemoteGitWorkspaceOperation,
     deleteProjectWorkspace,
-  } = useAgent({ settings, model: currentModel, customPrompt: currentProject?.customPrompt, projectId: currentProject?.id, onFileChanged: handleFileChanged });
+  } = useAgent({
+    settings,
+    model: currentModel,
+    customPrompt: currentProject?.customPrompt,
+    projectId: currentProject?.id,
+    legacyProjectId: currentProject?.legacyId,
+    projectName: currentProject?.name,
+    gitCredentialProfileId: currentProject?.gitCredentialProfileId,
+    workspaceReplicaId: currentProject?.localReplica.id,
+    workspaceGeneration: currentProject?.localReplica.generation,
+    remoteReplicas: currentProject?.remoteReplicas,
+    workspaceHandle: currentWorkspaceHandle,
+    workspaceRoot: currentWorkspaceRoot,
+    onFileChanged: handleFileChanged,
+    onRemoteReplica: registerRemoteReplica,
+  });
+
+  const handleRemoteGitCredentialChanges = useCallback(
+    async ({
+      upsertProfiles,
+      deletedProfileIds,
+    }: {
+      upsertProfiles: AppSettings["gitCredentialProfiles"];
+      deletedProfileIds: string[];
+    }) => {
+      if (upsertProfiles.length === 0 && deletedProfileIds.length === 0) return;
+      if (!usesRemoteWorkspace(settings)) return;
+      if (!isConnected) {
+        throw new Error("远端未连接；本机 Key 已保存，下一次 Git 操作会自动安装，删除请连接后重试");
+      }
+      for (const profile of upsertProfiles) {
+        await upsertRemoteGitCredential(profile);
+      }
+      for (const profileId of deletedProfileIds) {
+        await deleteRemoteGitCredential(profileId);
+      }
+    },
+    [settings, isConnected, upsertRemoteGitCredential, deleteRemoteGitCredential]
+  );
+
+  const handleSaveSettings = useCallback(
+    async (newSettings: AppSettings) => {
+      const currentRemote = usesRemoteWorkspace(settings);
+      const nextRemote = usesRemoteWorkspace(newSettings);
+      const currentConnectionKey = getWorkspaceConnectionKey(settings);
+      const nextConnectionKey = getWorkspaceConnectionKey(newSettings);
+      const leavingCurrentAuthority =
+        currentRemote && (!nextRemote || currentConnectionKey !== nextConnectionKey);
+      if (leavingCurrentAuthority && currentProject) {
+        if (!nextRemote) {
+          // Validate convergence before asking the remote authority to revoke its
+          // generation. This avoids releasing a live writer only to discover a
+          // local conflict afterwards.
+          handoffProjectWriterLease(currentProject, currentProject.localReplica.id);
+        }
+        const activeRemote = currentProject.remoteReplicas
+          ?.filter((replica) => replica.connectionKey === currentConnectionKey)
+          .sort((left, right) => right.updatedAt - left.updatedAt)[0];
+        if (activeRemote) {
+          const response = await releaseWorkspaceWriter({
+            projectId: currentProject.id,
+            replicaId: activeRemote.id,
+            workspaceGeneration: activeRemote.generation,
+          });
+          if (!response.success) throw new Error(response.error ?? "远端写者释放失败");
+        }
+        if (!nextRemote) {
+          await handoffWriter(currentProject.id, currentProject.localReplica.id);
+        }
+      }
+      await persistSettings(newSettings);
+    },
+    [settings, currentProject, releaseWorkspaceWriter, handoffWriter, persistSettings]
+  );
 
   const listRef = useRef<FlatList>(null);
   const appStateRef = useRef<AppStateStatus>(AppState.currentState);
@@ -165,16 +287,20 @@ function MainScreen() {
     }
     connect();
     return () => disconnect();
-  }, [settingsLoaded, needsAutoConnect, connect]);
+  }, [
+    settingsLoaded,
+    needsAutoConnect,
+    connect,
+    disconnect,
+    currentProject?.id,
+    currentWorkspaceHandle?.generation,
+  ]);
 
   // Auto-reconnect when app comes back to foreground
   useEffect(() => {
     if (!needsAutoConnect) return;
     const subscription = AppState.addEventListener("change", (nextState) => {
-      if (
-        appStateRef.current.match(/inactive|background/) &&
-        nextState === "active"
-      ) {
+      if (appStateRef.current.match(/inactive|background/) && nextState === "active") {
         if (!isConnected) {
           connect();
         }
@@ -196,6 +322,8 @@ function MainScreen() {
     settings.relayServerUrl,
     settings.relayToken,
     settings.relayMachineId,
+    settings.relayCredentialPublicKey,
+    settings.relayCredentialKeyId,
     settings.authToken,
   ].join("|");
   const connIdentityRef = useRef<string | null>(null);
@@ -223,12 +351,15 @@ function MainScreen() {
   useEffect(scrollToEnd, [messages]);
 
   const renderItem = ({ item, index }: { item: Message; index: number }) => {
-    const isLast = index === messages.length - 1;
+    const isActiveAssistant =
+      isStreaming &&
+      item.role === "assistant" &&
+      (activeTurnId ? item.turnId === activeTurnId : index === messages.length - 1);
     return (
       <ChatMessage
         message={item}
-        streamingPhase={isLast && isStreaming ? streamingPhase : undefined}
-        currentToolName={isLast && isStreaming ? currentToolName : undefined}
+        streamingPhase={isActiveAssistant ? streamingPhase : undefined}
+        currentToolName={isActiveAssistant ? currentToolName : undefined}
         onEditResend={!isStreaming && index >= editCutoff ? editAndResend : undefined}
       />
     );
@@ -244,9 +375,15 @@ function MainScreen() {
 
   const selectedModel = AVAILABLE_MODELS.find((m) => m.key === currentModel);
   const isGeek = settings.mode === "geek";
+  const keyboardVerticalOffset = getKeyboardVerticalOffset(Platform.OS, insets.top, headerHeight);
 
-  // Project-specific local workspace root
-  const localWorkspaceRoot = getProjectWorkspaceRoot(currentProject?.id);
+  const handleHeaderLayout = useCallback((event: LayoutChangeEvent) => {
+    setHeaderHeight(event.nativeEvent.layout.height);
+  }, []);
+
+  // Project-specific local workspace root resolved from the catalog.
+  const localWorkspaceRoot = currentWorkspaceRoot;
+  const localWorkspaceTarget = (currentWorkspaceHandle ?? currentWorkspaceRoot)!;
 
   // Don't render until settings loaded
   if (!settingsLoaded) {
@@ -258,25 +395,19 @@ function MainScreen() {
   }
 
   return (
-    <View
-      style={[
-        styles.container,
-        { paddingTop: insets.top, paddingBottom: insets.bottom },
-      ]}
-    >
+    <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
       <StatusBar style="light" />
 
       {/* Header */}
-      <View style={styles.header}>
+      <View style={styles.header} onLayout={handleHeaderLayout}>
         <View style={styles.headerLeft}>
           {/* Hamburger menu */}
-          <TouchableOpacity
-            style={styles.menuBtn}
-            onPress={() => setShowSessionDrawer(true)}
-          >
+          <TouchableOpacity style={styles.menuBtn} onPress={() => setShowSessionDrawer(true)}>
             <Text style={styles.menuIcon}>☰</Text>
           </TouchableOpacity>
-          <Text style={styles.title} numberOfLines={1}>Pocket Code</Text>
+          <Text style={styles.title} numberOfLines={1}>
+            Pocket Code
+          </Text>
           {isGeek && (
             <View style={styles.geekBadge}>
               <Text style={styles.geekBadgeText}>⚡ 极客</Text>
@@ -285,50 +416,30 @@ function MainScreen() {
         </View>
         <View style={styles.headerRight}>
           {/* Model Selector */}
-          <TouchableOpacity
-            style={styles.modelBadge}
-            onPress={() => setShowModelPicker(true)}
-          >
+          <TouchableOpacity style={styles.modelBadge} onPress={() => setShowModelPicker(true)}>
             <Text style={styles.modelBadgeText} numberOfLines={1}>
               {selectedModel?.label ?? currentModel}
             </Text>
           </TouchableOpacity>
           {/* Search Button */}
-          <TouchableOpacity
-            style={styles.settingsBtn}
-            onPress={() => setShowSearch(true)}
-          >
+          <TouchableOpacity style={styles.settingsBtn} onPress={() => setShowSearch(true)}>
             <Text style={styles.settingsIcon}>🔍</Text>
           </TouchableOpacity>
           {/* File Explorer Button */}
-          <TouchableOpacity
-            style={styles.settingsBtn}
-            onPress={() => setShowFileExplorer(true)}
-          >
+          <TouchableOpacity style={styles.settingsBtn} onPress={() => setShowFileExplorer(true)}>
             <Text style={styles.settingsIcon}>📁</Text>
           </TouchableOpacity>
           {/* Settings Button */}
-          <TouchableOpacity
-            style={styles.settingsBtn}
-            onPress={() => setShowSettings(true)}
-          >
+          <TouchableOpacity style={styles.settingsBtn} onPress={() => setShowSettings(true)}>
             <Text style={styles.settingsIcon}>⚙️</Text>
           </TouchableOpacity>
           {/* Connection Status — hide in geek+local mode (no WS needed) */}
           {needsAutoConnect && (
             <TouchableOpacity
-              style={[
-                styles.statusBadge,
-                isConnected ? styles.connected : styles.disconnected,
-              ]}
+              style={[styles.statusBadge, isConnected ? styles.connected : styles.disconnected]}
               onPress={isConnected ? disconnect : connect}
             >
-              <View
-                style={[
-                  styles.dot,
-                  isConnected ? styles.dotGreen : styles.dotRed,
-                ]}
-              />
+              <View style={[styles.dot, isConnected ? styles.dotGreen : styles.dotRed]} />
             </TouchableOpacity>
           )}
         </View>
@@ -340,19 +451,16 @@ function MainScreen() {
         <KeyboardAvoidingView
           style={[styles.flex1, activeTab !== "chat" && styles.hidden]}
           behavior="padding"
-          keyboardVerticalOffset={insets.top}
+          keyboardVerticalOffset={keyboardVerticalOffset}
+          enabled={activeTab === "chat"}
         >
           {/* Messages */}
           {messages.length === 0 ? (
             <View style={styles.emptyState}>
               <Text style={styles.emptyTitle}>Pocket Code</Text>
-              <Text style={styles.emptySubtitle}>
-                Your AI coding agent on mobile
-              </Text>
+              <Text style={styles.emptySubtitle}>Your AI coding agent on mobile</Text>
               <Text style={styles.emptyHint}>
-                {isGeek
-                  ? `极客模式已启用 ⚡\n直接调用 AI API`
-                  : `云端模式 ☁️\n通过 Server 中转`}
+                {isGeek ? `极客模式已启用 ⚡\n直接调用 AI API` : `云端模式 ☁️\n通过 Server 中转`}
               </Text>
               <Text style={[styles.emptyHint, { marginTop: 16 }]}>
                 Try: "Create a simple Express server" {"\n"}
@@ -374,11 +482,20 @@ function MainScreen() {
           {/* Goal 卡片(P16):状态/进度/控制 */}
           {goalState && (
             <View style={styles.goalCard}>
-              <View style={[styles.goalDot,
-                goalState.status === "active" ? styles.goalDotActive :
-                goalState.status === "blocked" ? styles.goalDotBlocked : styles.goalDotPaused]} />
+              <View
+                style={[
+                  styles.goalDot,
+                  goalState.status === "active"
+                    ? styles.goalDotActive
+                    : goalState.status === "blocked"
+                      ? styles.goalDotBlocked
+                      : styles.goalDotPaused,
+                ]}
+              />
               <View style={styles.goalBody}>
-                <Text style={styles.goalText} numberOfLines={1}>{goalState.goal ?? "目标"}</Text>
+                <Text style={styles.goalText} numberOfLines={1}>
+                  {goalState.goal ?? "目标"}
+                </Text>
                 <Text style={styles.goalMeta}>
                   第 {goalState.stats.turns}/{goalState.maxTurns ?? "?"} 轮
                   {goalState.stopReason ? ` · ${goalState.stopReason}` : ""}
@@ -389,8 +506,15 @@ function MainScreen() {
                   <Text style={styles.goalAction}>暂停</Text>
                 </TouchableOpacity>
               ) : (
-                <TouchableOpacity onPress={() => goalControl("resume")}>
-                  <Text style={styles.goalAction}>继续</Text>
+                <TouchableOpacity
+                  disabled={isStreaming || !isConnected}
+                  onPress={() => goalControl("resume")}
+                >
+                  <Text
+                    style={[styles.goalAction, (isStreaming || !isConnected) && { opacity: 0.4 }]}
+                  >
+                    继续
+                  </Text>
                 </TouchableOpacity>
               )}
               <TouchableOpacity onPress={() => goalControl("cancel")}>
@@ -424,55 +548,67 @@ function MainScreen() {
           )}
 
           {/* Quick Actions */}
-          <QuickActions
-            onSend={sendMessage}
-            disabled={isStreaming || (!isGeek && !isConnected)}
-          />
+          <QuickActions onSend={sendMessage} disabled={isStreaming} />
 
           {/* Input */}
           <ChatInput
             onSend={sendMessage}
             onStop={stopStreaming}
             isStreaming={isStreaming}
-            disabled={isStreaming || (!isGeek && !isConnected)}
+            isConnected={isGeek || isConnected}
+            disabled={isStreaming}
           />
         </KeyboardAvoidingView>
 
         {/* ── Terminal Tab — always mounted to keep PTY session alive(Android 专属;iOS 沙箱禁 fork/exec 不挂载) ── */}
-        {Platform.OS === "android" && (
+        {Platform.OS === "android" && (currentWorkspaceHandle?.capabilities.execute ?? true) && (
           <KeyboardAvoidingView
             style={[styles.flex1, activeTab !== "terminal" && styles.hidden]}
             behavior="padding"
-            keyboardVerticalOffset={insets.top}
+            keyboardVerticalOffset={keyboardVerticalOffset}
+            enabled={activeTab === "terminal"}
           >
-            <TerminalScreen />
+            <TerminalScreen workspaceTarget={localWorkspaceTarget} />
           </KeyboardAvoidingView>
         )}
 
         {/* ── Files Tab ── */}
         <View style={[styles.flex1, activeTab !== "files" && styles.hidden]}>
           <FilesTab
-            requestFileList={isGeek && settings.workspaceMode === "local"
-              ? (path: string) => listLocalFiles(path, localWorkspaceRoot)
-              : requestFileList}
-            requestFileContent={isGeek && settings.workspaceMode === "local"
-              ? (path: string) => readLocalFile(path, localWorkspaceRoot)
-              : requestFileContent}
-            writeFile={isGeek && settings.workspaceMode === "local"
-              ? (path: string, content: string) => writeLocalFile(path, content, localWorkspaceRoot)
-              : undefined}
+            requestFileList={
+              isGeek && settings.workspaceMode === "local"
+                ? (path: string) => listLocalFiles(path, localWorkspaceTarget)
+                : requestFileList
+            }
+            requestFileContent={
+              isGeek && settings.workspaceMode === "local"
+                ? (path: string) => readLocalFile(path, localWorkspaceTarget)
+                : requestFileContent
+            }
+            writeFile={
+              isGeek && settings.workspaceMode === "local"
+                ? (path: string, content: string) =>
+                    writeLocalFile(path, content, localWorkspaceTarget)
+                : undefined
+            }
             requestSyncPull={requestSyncPull}
             requestSyncFile={requestSyncFile}
             isStreaming={isStreaming}
             workspaceMode={settings.workspaceMode}
             settings={settings}
             projectId={currentProject?.id}
+            localWorkspaceTarget={localWorkspaceTarget}
+            localWorkspaceHandle={currentWorkspaceHandle}
           />
         </View>
 
         {/* ── Preview Tab ── */}
         <View style={[styles.flex1, activeTab !== "preview" && styles.hidden]}>
-          <PreviewTab initialUrl={previewUrl} settings={settings} projectId={currentProject?.id} />
+          <PreviewTab
+            initialUrl={previewUrl}
+            settings={settings}
+            workspaceTarget={localWorkspaceTarget}
+          />
         </View>
       </View>
 
@@ -495,24 +631,32 @@ function MainScreen() {
           setTimeout(() => setShowPromptEditor(true), 250);
         }}
         onDeleteWorkspace={deleteProjectWorkspace}
+        settings={settings}
+        onBindLinkedWorkspace={bindLinkedWorkspace}
+        onInspectLinkedSource={inspectWorkspaceSource}
+        onCleanupLegacyWorkspace={cleanupLegacyWorkspace}
+        onTestGitCredential={testRemoteGitCredential}
+        onImportGitWorkspace={importRemoteGitWorkspace}
+        onRunGitWorkspaceOperation={runRemoteGitWorkspaceOperation}
       />
 
       {/* Project Prompt Editor */}
-      <ProjectPromptEditor
-        visible={showPromptEditor}
-        onClose={() => setShowPromptEditor(false)}
-      />
+      <ProjectPromptEditor visible={showPromptEditor} onClose={() => setShowPromptEditor(false)} />
 
       {/* File Explorer */}
       <FileExplorer
         visible={showFileExplorer}
         onClose={() => setShowFileExplorer(false)}
-        requestFileList={isGeek && settings.workspaceMode === "local"
-          ? (path: string) => listLocalFiles(path, localWorkspaceRoot)
-          : requestFileList}
-        requestFileContent={isGeek && settings.workspaceMode === "local"
-          ? (path: string) => readLocalFile(path, localWorkspaceRoot)
-          : requestFileContent}
+        requestFileList={
+          isGeek && settings.workspaceMode === "local"
+            ? (path: string) => listLocalFiles(path, localWorkspaceTarget)
+            : requestFileList
+        }
+        requestFileContent={
+          isGeek && settings.workspaceMode === "local"
+            ? (path: string) => readLocalFile(path, localWorkspaceTarget)
+            : requestFileContent
+        }
       />
 
       {/* Model Picker Modal */}
@@ -532,10 +676,7 @@ function MainScreen() {
             {AVAILABLE_MODELS.map((m) => (
               <TouchableOpacity
                 key={m.key}
-                style={[
-                  styles.modelOption,
-                  m.key === currentModel && styles.modelOptionActive,
-                ]}
+                style={[styles.modelOption, m.key === currentModel && styles.modelOptionActive]}
                 onPress={() => {
                   setCurrentModel(m.key);
                   setShowModelPicker(false);
@@ -552,9 +693,7 @@ function MainScreen() {
                   </Text>
                   <Text style={styles.modelOptionDesc}>{m.description}</Text>
                 </View>
-                {m.key === currentModel && (
-                  <Text style={styles.checkmark}>✓</Text>
-                )}
+                {m.key === currentModel && <Text style={styles.checkmark}>✓</Text>}
               </TouchableOpacity>
             ))}
           </View>
@@ -571,6 +710,7 @@ function MainScreen() {
           <SettingsScreen
             settings={settings}
             onSave={handleSaveSettings}
+            onRemoteGitCredentialChanges={handleRemoteGitCredentialChanges}
             onClose={() => setShowSettings(false)}
           />
         </View>
@@ -581,17 +721,16 @@ function MainScreen() {
         <View style={styles.tabBar}>
           {tabsForPlatform(Platform.OS).map((tab) => {
             const icons = { chat: "💬", terminal: "💻", files: "📁", preview: "🌐" };
-            const labels = { chat: "Chat", terminal: "Terminal", files: "Files", preview: "Preview" };
+            const labels = {
+              chat: "Chat",
+              terminal: "Terminal",
+              files: "Files",
+              preview: "Preview",
+            };
             const active = activeTab === tab;
             return (
-              <TouchableOpacity
-                key={tab}
-                style={styles.tabItem}
-                onPress={() => setActiveTab(tab)}
-              >
-                <Text style={[styles.tabIcon, active && styles.tabIconActive]}>
-                  {icons[tab]}
-                </Text>
+              <TouchableOpacity key={tab} style={styles.tabItem} onPress={() => setActiveTab(tab)}>
+                <Text style={[styles.tabIcon, active && styles.tabIconActive]}>{icons[tab]}</Text>
                 <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>
                   {labels[tab]}
                 </Text>
@@ -603,7 +742,6 @@ function MainScreen() {
     </View>
   );
 }
-
 
 export default function App() {
   return (

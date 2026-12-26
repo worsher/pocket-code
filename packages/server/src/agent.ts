@@ -2,7 +2,7 @@ import "dotenv/config";
 import { anthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { google } from "@ai-sdk/google";
-import { getWorkspaceRoot } from "./tools.js";
+import { getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
 import { mkdir } from "fs/promises";
 import { saveSession, getSession, saveSessionGoal } from "./db.js";
 import { makeUpdateGoalStatusTool, type GoalState } from "./goal/types.js";
@@ -21,8 +21,17 @@ import {
 } from "@pocket-code/agent-core";
 import { createNodeModelClient } from "./nodeModelClient.js";
 import { createNodeBackend } from "./nodeBackend.js";
+import { isUuid, type WorkspaceHandle } from "@pocket-code/workspace-core";
 
-export type ModelProvider = "anthropic" | "openai" | "google" | "siliconflow" | "iflow" | "cli-claude" | "cli-gemini" | "cli-codex";
+export type ModelProvider =
+  | "anthropic"
+  | "openai"
+  | "google"
+  | "siliconflow"
+  | "iflow"
+  | "cli-claude"
+  | "cli-gemini"
+  | "cli-codex";
 
 interface ModelConfig {
   provider: ModelProvider;
@@ -59,7 +68,7 @@ const MODEL_MAP: Record<string, ModelConfig> = {
   // CLI providers — use server-side installed CLI tools with Pro subscription
   "claude-code": { provider: "cli-claude", modelId: "claude-code" },
   "gemini-cli": { provider: "cli-gemini", modelId: "gemini-cli" },
-  "codex": { provider: "cli-codex", modelId: "codex" },
+  codex: { provider: "cli-codex", modelId: "codex" },
 };
 
 /** SiliconFlow uses OpenAI-compatible API */
@@ -67,6 +76,22 @@ const siliconflow = createOpenAI({
   baseURL: process.env.SILICONFLOW_BASE_URL || "https://api.siliconflow.cn/v1",
   apiKey: process.env.SILICONFLOW_API_KEY || "",
 });
+
+/**
+ * DeepSeek 官方开放平台(platform.deepseek.com,OpenAI 兼容)。
+ * 设置 DEEPSEEK_API_KEY 时 v4 系列优先走官方端点;未设置则回退硅基流动。
+ * 注意官方 key 与硅基流动 key 不通用,不能只换 key 不换端点。
+ */
+const deepseekOfficial = createOpenAI({
+  baseURL: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
+  apiKey: process.env.DEEPSEEK_API_KEY || "",
+});
+
+/** 官方平台可用模型:硅基流动 modelId → 官方 modelId(v3/r1 官方未提供,始终走硅基流动) */
+const DEEPSEEK_OFFICIAL_IDS: Record<string, string> = {
+  "deepseek-ai/DeepSeek-V4-Pro": "deepseek-v4-pro",
+  "deepseek-ai/DeepSeek-V4-Flash": "deepseek-v4-flash",
+};
 
 /** iFlow (心流) uses OpenAI-compatible API */
 const iflow = createOpenAI({
@@ -88,8 +113,14 @@ export function getModel(modelKey: string) {
       return openai(config.modelId);
     case "google":
       return google(config.modelId);
-    case "siliconflow":
+    case "siliconflow": {
+      // DeepSeek v4 系列:设置 DEEPSEEK_API_KEY 时走官方端点,否则回退硅基流动
+      const officialId = DEEPSEEK_OFFICIAL_IDS[config.modelId];
+      if (officialId && process.env.DEEPSEEK_API_KEY) {
+        return deepseekOfficial(officialId);
+      }
       return siliconflow(config.modelId);
+    }
     case "iflow":
       return iflow(config.modelId);
     default:
@@ -109,16 +140,22 @@ export interface AgentSession {
   /** Project this session belongs to (empty string = legacy per-session workspace) */
   projectId: string;
   workspace: string;
+  /** Present for UUID projects; legacy sessions remain path-compatible only. */
+  workspaceHandle?: WorkspaceHandle;
   messages: CoreMessage[];
   modelKey: string;
   /** Docker container ID (only set when Docker isolation is enabled) */
   containerId?: string;
   /** Custom project instructions (appended to system prompt) */
   customPrompt?: string;
+  /** Project-bound credential metadata only; the secret stays in the server Vault. */
+  gitCredentialProfileId?: string;
   /** CLI 委托续接会话 id,按 adapter.id 分槽。 */
   cliSessions?: Record<string, string>;
   /** 进行中 turn 的中止控制(session 级:断线重连后任何连接均可 abort,P14 D-P14-3)。 */
   currentAbort?: AbortController;
+  /** Identifies which lane activity owns currentAbort so goal controls cannot abort a normal turn. */
+  currentAbortOwner?: "message" | "goal";
   /** 当前目标(P16;同一 session 至多一个,complete/cancel 即清除)。 */
   goal?: GoalState;
   /** Timestamp of last activity, used for TTL cleanup */
@@ -128,19 +165,44 @@ export interface AgentSession {
 export async function createSession(
   sessionId: string,
   userId: string,
-  projectId: string = ''
+  projectId: string = ""
 ): Promise<AgentSession> {
-  const workspace = getWorkspaceRoot(sessionId, projectId || undefined);
-  await mkdir(workspace, { recursive: true });
-
-  // Try to restore from database
+  // Restore ownership/project identity before resolving the physical path. The
+  // old order could restore project B while retaining project A's workspace.
   const saved = getSession(sessionId);
-  if (saved && saved.userId === userId) {
+  if (saved && saved.userId !== userId) {
+    throw new Error("Session does not belong to this user.");
+  }
+  if (saved?.projectId && projectId && saved.projectId !== projectId) {
+    throw new Error("Session does not belong to this project.");
+  }
+  const effectiveProjectId = saved?.projectId || projectId;
+  const workspaceHandle =
+    effectiveProjectId && isUuid(effectiveProjectId)
+      ? getWorkspaceHandle({ sessionId, projectId: effectiveProjectId, userId })
+      : undefined;
+  const workspace =
+    workspaceHandle?.worktreeRoot ??
+    getWorkspaceRoot({
+      sessionId,
+      projectId: effectiveProjectId || undefined,
+      userId,
+    });
+  await mkdir(workspace, { recursive: true });
+  if (workspaceHandle) {
+    await Promise.all([
+      mkdir(workspaceHandle.stateRoot, { recursive: true }),
+      mkdir(workspaceHandle.cacheRoot, { recursive: true }),
+    ]);
+  }
+
+  if (saved) {
     const session: AgentSession = {
       sessionId,
       userId,
-      projectId: saved.projectId || projectId,
+      projectId: effectiveProjectId,
       workspace,
+      workspaceHandle,
       messages: saved.messages,
       modelKey: saved.modelKey,
       lastActivity: Date.now(),
@@ -169,6 +231,7 @@ export async function createSession(
     userId,
     projectId,
     workspace,
+    workspaceHandle,
     messages: [],
     modelKey: "deepseek-v4-flash",
     lastActivity: Date.now(),
@@ -198,7 +261,13 @@ export async function runAgent(
   if (cliAdapter) {
     session.messages.push({ role: "user", content: userMessage });
     await runCliSession(cliAdapter, session, userMessage, onEvent, signal);
-    saveSession(session.sessionId, session.userId, session.messages, session.modelKey, session.projectId);
+    saveSession(
+      session.sessionId,
+      session.userId,
+      session.messages,
+      session.modelKey,
+      session.projectId
+    );
     return undefined;
   }
 
@@ -223,7 +292,14 @@ export async function runAgent(
   let effectiveHistory = history;
 
   try {
-    const backend = createNodeBackend(session.workspace, session.containerId);
+    const backend = createNodeBackend(
+      session.workspaceHandle ?? session.workspace,
+      session.containerId,
+      {
+        userId: session.userId,
+        credentialProfileId: session.gitCredentialProfileId,
+      }
+    );
     // D-P15-2:modelClient 提升,压缩与 loop 共用
     const modelClient = createNodeModelClient(effectiveModelKey);
 
@@ -239,9 +315,17 @@ export async function runAgent(
       effectiveHistory = compacted;
       // D-P15-4:压缩形态先落库,turn 中途出错也不退回未压缩形态
       session.messages = compacted;
-      saveSession(session.sessionId, session.userId, session.messages, session.modelKey, session.projectId);
+      saveSession(
+        session.sessionId,
+        session.userId,
+        session.messages,
+        session.modelKey,
+        session.projectId
+      );
       onEvent({ type: "history-compacted", ...compaction });
-      console.log(`[Agent] Compacted history: ${compaction.tokensBefore} → ${compaction.tokensAfter} tokens (${compaction.compactedMessages} messages)`);
+      console.log(
+        `[Agent] Compacted history: ${compaction.tokensBefore} → ${compaction.tokensAfter} tokens (${compaction.compactedMessages} messages)`
+      );
     }
 
     // P16 C16-7/8:goal 注入与 updateGoalStatus 工具仅 goal turn 存在;
@@ -251,6 +335,7 @@ export async function runAgent(
       // 与 execTools 能力门控(需 startProcess && stopProcess)判据对称,
       // 防未来出现只实现其一的 backend 时 prompt 宣传与工具注册分叉。
       supportsBackground: !!(backend.startProcess && backend.stopProcess),
+      hasBoundGitCredential: !!session.gitCredentialProfileId,
     });
     let extraTools: ToolDef[] | undefined;
     if (session.goal?.status === "active") {
@@ -282,7 +367,13 @@ export async function runAgent(
     session.messages = result.messages;
 
     // Persist to database
-    saveSession(session.sessionId, session.userId, session.messages, session.modelKey, session.projectId);
+    saveSession(
+      session.sessionId,
+      session.userId,
+      session.messages,
+      session.modelKey,
+      session.projectId
+    );
 
     onEvent({ type: "done", stopReason: result.stopReason, usage: result.usage });
     return { stopReason: result.stopReason, usage: result.usage };
@@ -292,10 +383,19 @@ export async function runAgent(
     console.error("[Agent] Error:", err.message);
     const userContent =
       images && images.length > 0
-        ? [{ type: "text" as const, text: userMessage }, ...images.map((img) => ({ type: "image" as const, ...img }))]
+        ? [
+            { type: "text" as const, text: userMessage },
+            ...images.map((img) => ({ type: "image" as const, ...img })),
+          ]
         : userMessage;
     session.messages = [...effectiveHistory, { role: "user", content: userContent }];
-    saveSession(session.sessionId, session.userId, session.messages, session.modelKey, session.projectId);
+    saveSession(
+      session.sessionId,
+      session.userId,
+      session.messages,
+      session.modelKey,
+      session.projectId
+    );
     onEvent({ type: "done", stopReason: "error" });
     return { stopReason: "error", usage: { inputTokens: 0, outputTokens: 0 } };
   }

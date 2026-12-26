@@ -10,76 +10,133 @@ import http from "isomorphic-git/http/web";
 import { Paths, Directory } from "expo-file-system";
 import { createFsAdapter } from "./expoFsAdapter";
 import type { AppSettings } from "../store/settings";
+import { normalizeWorkspaceRelativePath } from "@pocket-code/workspace-core";
+import {
+  createGitCredentialOnAuth,
+  normalizeGitRemoteHttpsUrl,
+  resolveGitCredentialProfile,
+  type GitCredentialProfile,
+} from "./gitCredentialProfiles";
+import { readGitCredentialSecret } from "./gitCredentialVault";
+import { isSensitiveGitContentPath } from "./gitSensitivePath";
+
+export { sanitizeGitRemoteUrl } from "./gitUrl";
 
 // ── Workspace helpers ──────────────────────────────────
 
-function getWorkspaceUri(): string {
-  const dir = new Directory(Paths.document, "workspace");
+function getWorkspaceUri(workspaceRoot?: string): string {
+  const dir = workspaceRoot
+    ? new Directory(workspaceRoot)
+    : new Directory(Paths.document, "workspace");
   if (!dir.exists) dir.create({ idempotent: true });
   return dir.uri;
 }
 
 /** Get the fs adapter for the workspace */
-function getFsAndDir(subDir?: string) {
-  const workspaceUri = getWorkspaceUri();
+function getFsAndDir(workspaceRoot?: string, subDir?: string) {
+  const workspaceUri = getWorkspaceUri(workspaceRoot);
   const fs = createFsAdapter(workspaceUri);
   // isomorphic-git uses absolute POSIX paths; "/" maps to workspace root
-  const dir = subDir ? `/${subDir}` : "/";
+  const safeSubDir = subDir ? normalizeWorkspaceRelativePath(subDir) : ".";
+  const dir = safeSubDir === "." ? "/" : `/${safeSubDir}`;
   return { fs, dir };
 }
 
 // ── Auth helper ────────────────────────────────────────
 
-/**
- * Inject credentials directly into an HTTPS URL.
- * e.g. https://gitee.com/user/repo → https://username:token@gitee.com/user/repo
- * This is more reliable than onAuth for some platforms (e.g. Gitee).
- */
-function injectCredentialsIntoUrl(url: string, settings: AppSettings): string {
-  try {
-    // Extract hostname via regex (React Native URL API may not support username/password setters)
-    const match = url.match(/^(https?:\/\/)([^/]+)(\/.*)?$/);
-    if (!match) return url;
+type GitOnAuth =
+  (url: string) => { username: string; password: string } | { cancel: true };
 
-    const [, protocol, hostPart, pathPart = ""] = match;
-    // hostPart could already contain user:pass@, strip it
-    const hostname = hostPart.replace(/^[^@]*@/, "");
+async function resolveOperationAuth(
+  url: string,
+  profiles: readonly GitCredentialProfile[],
+  credentialProfileId?: string
+): Promise<{ safeUrl: string; onAuth?: GitOnAuth }> {
+  const safeUrl = normalizeGitRemoteHttpsUrl(url);
+  const profile = resolveGitCredentialProfile(safeUrl, profiles, credentialProfileId);
+  if (!profile) return { safeUrl };
+  const secret = await readGitCredentialSecret(profile);
+  return {
+    safeUrl,
+    // onAuth may be invoked after a redirect. The pure callback refuses
+    // cross-origin, cross-port, and out-of-prefix credential forwarding.
+    onAuth: createGitCredentialOnAuth(profile, secret),
+  };
+}
 
-    console.log("[Git] Looking for credentials for host:", hostname);
-    console.log("[Git] Available credentials:", settings.gitCredentials?.map((c) => `${c.platform}/${c.host} (token: ${c.token ? "yes" : "no"})`));
-
-    const cred = settings.gitCredentials?.find((c) => c.host === hostname);
-    if (cred?.token) {
-      const username = encodeURIComponent(cred.username || "oauth2");
-      const password = encodeURIComponent(cred.token);
-      console.log("[Git] Credentials injected for:", cred.platform, "username:", cred.username || "oauth2");
-      return `${protocol}${username}:${password}@${hostname}${pathPart}`;
-    }
-
-    console.log("[Git] No matching credentials found for host:", hostname);
-    return url;
-  } catch (e) {
-    console.log("[Git] URL injection error:", e);
-    return url;
+async function assertNoSensitiveTrackedPaths(
+  fs: ReturnType<typeof createFsAdapter>,
+  dir: string
+): Promise<void> {
+  const tracked = await git.listFiles({ fs, dir });
+  if (tracked.some(isSensitiveGitContentPath)) {
+    throw new Error("Repository contains a reserved credential path and cannot be imported safely");
   }
 }
 
-function createOnAuth(settings: AppSettings) {
-  return (url: string) => {
-    try {
-      const hostMatch = url.match(/^https?:\/\/(?:[^@]*@)?([^/:]+)/);
-      const host = hostMatch?.[1];
-      if (!host) return { cancel: true };
-      const cred = settings.gitCredentials?.find((c) => c.host === host);
-      if (!cred?.token) return { cancel: true };
-      return {
-        username: cred.username || "oauth2",
-        password: cred.token,
-      };
-    } catch {
-      return { cancel: true };
+async function unstageSensitivePaths(
+  fs: ReturnType<typeof createFsAdapter>,
+  dir: string
+): Promise<void> {
+  const matrix = await git.statusMatrix({ fs, dir });
+  for (const [filepath, , , stage] of matrix) {
+    if (stage !== 0 && isSensitiveGitContentPath(filepath)) {
+      await git.resetIndex({ fs, dir, filepath });
     }
-  };
+  }
+}
+
+export async function probeGitRemote(
+  url: string,
+  settings: AppSettings,
+  credentialProfileId?: string
+): Promise<{ url: string; head: string }> {
+  const { safeUrl, onAuth } = await resolveOperationAuth(
+    url,
+    settings.gitCredentialProfiles,
+    credentialProfileId
+  );
+  const refs = await git.listServerRefs({
+    http,
+    url: safeUrl,
+    prefix: "HEAD",
+    symrefs: true,
+    ...(onAuth ? { onAuth } : {}),
+  });
+  const head = refs.find((ref) => ref.ref === "HEAD")?.oid;
+  if (!head) throw new Error("Git remote does not advertise a default HEAD");
+  return { url: safeUrl, head };
+}
+
+export async function cloneGitIntoWorkspaceRoot(
+  url: string,
+  settings: AppSettings,
+  workspaceRoot: string,
+  credentialProfileId?: string
+): Promise<string> {
+  const { safeUrl, onAuth } = await resolveOperationAuth(
+    url,
+    settings.gitCredentialProfiles,
+    credentialProfileId
+  );
+  const { fs } = getFsAndDir(workspaceRoot);
+  await git.clone({
+    fs,
+    http,
+    dir: "/",
+    url: safeUrl,
+    singleBranch: true,
+    depth: 1,
+    ...(onAuth ? { onAuth } : {}),
+  });
+  await assertNoSensitiveTrackedPaths(fs, "/");
+  await git.setConfig({ fs, dir: "/", path: "remote.origin.url", value: safeUrl });
+  return git.resolveRef({ fs, dir: "/", ref: "HEAD" });
+}
+
+export async function resolveGitWorkspaceHead(workspaceRoot: string): Promise<string> {
+  const { fs } = getFsAndDir(workspaceRoot);
+  return git.resolveRef({ fs, dir: "/", ref: "HEAD" });
 }
 
 // ── Git operations ─────────────────────────────────────
@@ -87,7 +144,9 @@ function createOnAuth(settings: AppSettings) {
 export async function gitClone(
   url: string,
   targetDir: string | undefined,
-  settings: AppSettings
+  settings: AppSettings,
+  workspaceRoot?: string,
+  credentialProfileId?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
     // Derive directory name from URL if not specified
@@ -98,23 +157,34 @@ export async function gitClone(
         .pop()
         ?.replace(/\.git$/, "") ||
       "repo";
-    const { fs } = getFsAndDir();
-    const dir = `/${dirName}`;
+    const { fs } = getFsAndDir(workspaceRoot);
+    const safeDirName = normalizeWorkspaceRelativePath(dirName);
+    const dir = `/${safeDirName}`;
 
-    const authUrl = injectCredentialsIntoUrl(url, settings);
-    console.log("[Git] Clone original URL:", url);
-    console.log("[Git] Clone auth URL:", authUrl.replace(/\/\/[^@]*@/, "//***@")); // mask credentials
+    const { safeUrl, onAuth } = await resolveOperationAuth(
+      url,
+      settings.gitCredentialProfiles,
+      credentialProfileId
+    );
+    console.log("[Git] Clone remote:", safeUrl);
     console.log("[Git] Clone target dir:", dir);
 
     await git.clone({
       fs,
       http,
       dir,
-      url: authUrl,
+      url: safeUrl,
       singleBranch: true,
       depth: 1,
-      onAuth: createOnAuth(settings),
+      ...(onAuth ? { onAuth } : {}),
     });
+    try {
+      await assertNoSensitiveTrackedPaths(fs, dir);
+    } catch (error) {
+      const target = new Directory(getWorkspaceUri(workspaceRoot), ...safeDirName.split("/"));
+      if (target.exists) target.delete();
+      throw error;
+    }
 
     console.log("[Git] Clone completed successfully");
     return { success: true };
@@ -125,14 +195,15 @@ export async function gitClone(
 }
 
 export async function gitStatus(
-  path?: string
+  path?: string,
+  workspaceRoot?: string
 ): Promise<{
   success: boolean;
   files?: Array<{ filepath: string; status: string }>;
   error?: string;
 }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
 
     const matrix = await git.statusMatrix({ fs, dir });
     const files = matrix
@@ -140,14 +211,17 @@ export async function gitStatus(
         // Filter out unchanged files (1,1,1)
         return !(head === 1 && workdir === 1 && stage === 1);
       })
+      .filter(([filepath]) => !isSensitiveGitContentPath(filepath))
       .map(([filepath, head, workdir, stage]) => {
-        let status = "unknown";
+        let status: string;
         if (head === 0 && workdir === 2 && stage === 0) status = "new, untracked";
         else if (head === 0 && workdir === 2 && stage === 2) status = "added, staged";
-        else if (head === 0 && workdir === 2 && stage === 3) status = "added, staged, with unstaged changes";
+        else if (head === 0 && workdir === 2 && stage === 3)
+          status = "added, staged, with unstaged changes";
         else if (head === 1 && workdir === 2 && stage === 1) status = "modified, unstaged";
         else if (head === 1 && workdir === 2 && stage === 2) status = "modified, staged";
-        else if (head === 1 && workdir === 2 && stage === 3) status = "modified, staged, with unstaged changes";
+        else if (head === 1 && workdir === 2 && stage === 3)
+          status = "modified, staged, with unstaged changes";
         else if (head === 1 && workdir === 0 && stage === 1) status = "deleted, unstaged";
         else if (head === 1 && workdir === 0 && stage === 0) status = "deleted, staged";
         else status = `H:${head} W:${workdir} S:${stage}`;
@@ -162,15 +236,25 @@ export async function gitStatus(
 
 export async function gitAdd(
   filepath: string,
-  path?: string
+  path?: string,
+  workspaceRoot?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
+    const safeFilepath = normalizeWorkspaceRelativePath(filepath);
 
-    if (filepath === ".") {
+    if (safeFilepath !== "." && isSensitiveGitContentPath(safeFilepath)) {
+      throw new Error("Sensitive credential paths cannot be staged");
+    }
+
+    if (safeFilepath === ".") {
       // Stage all changes
       const matrix = await git.statusMatrix({ fs, dir });
       for (const [file, , workdir] of matrix) {
+        if (isSensitiveGitContentPath(file)) {
+          await git.resetIndex({ fs, dir, filepath: file });
+          continue;
+        }
         if (workdir === 0) {
           await git.remove({ fs, dir, filepath: file });
         } else {
@@ -178,7 +262,7 @@ export async function gitAdd(
         }
       }
     } else {
-      await git.add({ fs, dir, filepath });
+      await git.add({ fs, dir, filepath: safeFilepath });
     }
 
     return { success: true };
@@ -189,10 +273,13 @@ export async function gitAdd(
 
 export async function gitCommit(
   message: string,
-  path?: string
+  path?: string,
+  workspaceRoot?: string
 ): Promise<{ success: boolean; sha?: string; error?: string }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
+
+    await unstageSensitivePaths(fs, dir);
 
     const sha = await git.commit({
       fs,
@@ -214,17 +301,34 @@ export async function gitPush(
   settings: AppSettings,
   path?: string,
   remote?: string,
-  branch?: string
+  branch?: string,
+  workspaceRoot?: string,
+  credentialProfileId?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
 
-    // Read the remote URL and inject credentials
     const remoteUrl = await git.getConfig({
       fs,
       dir,
       path: `remote.${remote || "origin"}.url`,
     });
+
+    const auth = remoteUrl
+      ? await resolveOperationAuth(
+          remoteUrl as string,
+          settings.gitCredentialProfiles,
+          credentialProfileId
+        )
+      : undefined;
+    if (remoteUrl && auth && auth.safeUrl !== remoteUrl) {
+      await git.setConfig({
+        fs,
+        dir,
+        path: `remote.${remote || "origin"}.url`,
+        value: auth.safeUrl,
+      });
+    }
 
     await git.push({
       fs,
@@ -232,8 +336,8 @@ export async function gitPush(
       dir,
       remote: remote || "origin",
       ref: branch,
-      url: remoteUrl ? injectCredentialsIntoUrl(remoteUrl as string, settings) : undefined,
-      onAuth: createOnAuth(settings),
+      url: auth?.safeUrl,
+      ...(auth?.onAuth ? { onAuth: auth.onAuth } : {}),
     });
 
     return { success: true };
@@ -246,17 +350,34 @@ export async function gitPull(
   settings: AppSettings,
   path?: string,
   remote?: string,
-  branch?: string
+  branch?: string,
+  workspaceRoot?: string,
+  credentialProfileId?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
 
-    // Read the remote URL and inject credentials
     const remoteUrl = await git.getConfig({
       fs,
       dir,
       path: `remote.${remote || "origin"}.url`,
     });
+
+    const auth = remoteUrl
+      ? await resolveOperationAuth(
+          remoteUrl as string,
+          settings.gitCredentialProfiles,
+          credentialProfileId
+        )
+      : undefined;
+    if (remoteUrl && auth && auth.safeUrl !== remoteUrl) {
+      await git.setConfig({
+        fs,
+        dir,
+        path: `remote.${remote || "origin"}.url`,
+        value: auth.safeUrl,
+      });
+    }
 
     await git.pull({
       fs,
@@ -265,12 +386,13 @@ export async function gitPull(
       remote: remote || "origin",
       ref: branch,
       singleBranch: true,
+      fastForwardOnly: true,
       author: {
         name: "Pocket Code",
         email: "pocket-code@local",
       },
-      url: remoteUrl ? injectCredentialsIntoUrl(remoteUrl as string, settings) : undefined,
-      onAuth: createOnAuth(settings),
+      url: auth?.safeUrl,
+      ...(auth?.onAuth ? { onAuth: auth.onAuth } : {}),
     });
 
     return { success: true };
@@ -281,7 +403,8 @@ export async function gitPull(
 
 export async function gitLog(
   path?: string,
-  depth?: number
+  depth?: number,
+  workspaceRoot?: string
 ): Promise<{
   success: boolean;
   commits?: Array<{
@@ -293,7 +416,7 @@ export async function gitLog(
   error?: string;
 }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
 
     const commits = await git.log({ fs, dir, depth: depth || 10 });
     const result = commits.map((c) => ({
@@ -311,7 +434,8 @@ export async function gitLog(
 
 export async function gitBranch(
   name?: string,
-  path?: string
+  path?: string,
+  workspaceRoot?: string
 ): Promise<{
   success: boolean;
   branches?: string[];
@@ -319,7 +443,7 @@ export async function gitBranch(
   error?: string;
 }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
 
     if (name) {
       // Create new branch
@@ -338,10 +462,11 @@ export async function gitBranch(
 
 export async function gitCheckout(
   ref: string,
-  path?: string
+  path?: string,
+  workspaceRoot?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const { fs, dir } = getFsAndDir(path);
+    const { fs, dir } = getFsAndDir(workspaceRoot, path);
 
     await git.checkout({ fs, dir, ref });
     return { success: true };
