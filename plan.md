@@ -25,13 +25,12 @@
   - **Wave 1B (`ff1f566`)**：Relay 修复 `subdomain` 模式 `TUNNEL_TOKEN` Cookie 漏种、移除隧道响应通配 CORS、请求体上限 413 与断连取消、`pairRequestId` 精确匹配、端口范围校验；`tunnel-client` 支持 `TUNNEL_ALLOWED_PORTS` 白名单、请求超时与多值 `Set-Cookie`；Daemon 修复 ESM `hostname()` 与长任务 30 分钟空闲误杀、移除日志明文配对码、JWT 固定 `HS256`；`client-core` 补齐 `ws.onmessage` JSON 异常保护、RPC 定时器清理及并发请求防覆盖。
   - **Wave 1C**：`app` 依赖归位（`client-core`/`wire` 移入 `dependencies`）、`apiKeys`/`authToken`/`relayToken` 迁入 `SecureStore`、修复默认模式冲突 / Gemini `/openai` 路径 / Geek 模型过滤 / `useNetworkStatus` 闭包；清理 18MB `bugreport-*.zip` 与根目录空 `android/`；将 `pnpm lint` 扩至全仓 12 个 TS 包 + `app/App.tsx` 并设为 CI 强制门禁；修复 `Dockerfile.server`、新增 `Dockerfile.relay`、重写自托管 `docker-compose.yml` 与 `README.md`。
 
-## 后续路线图
+- **Stage 2：双向 CLI 托管 + 统一高危审批 + Web PWA 升主力（当前已完成）**
+  - **Wave 2A (`e538565`)**：在 `wire`/`relay`/`agent-core`/`server`/`client-core` 落地 4 档高危安全策略（`plan` / `safe` 默认 / `auto-edit` / `full-auto`），统一手机/Web 审批协议与 fail-closed 超时拒绝；SQLite 新增 `cli_sessions_json` 持久化。
+  - **Wave 2B (`7427b3a`)**：升级 `@pocket-code/cli-agent` 为常驻双向会话驱动（Claude Code 双向 `stream-json` + `--permission-prompt-tool stdio`、Codex `codex app-server`、Gemini `gemini --acp`），新增只读本机 CLI 会话发现与接管（`list-cli-sessions` / `adopt-cli-session`）；落地 Node 22+ `node:sqlite` 原生 WAL 驱动（保留 `sql.js` 回退）。
+  - **Wave 2C**：将 `packages/web` 升级为移动端优先 + 桌面响应式 PWA 主力工作台（流式 Markdown/语法高亮、多文件 Diff 审查、高危审批卡、模型/策略/Goal/CLI 会话接管、图片附件与语音输入、PWA Manifest/Service Worker 与后台通知）；在 `packages/relay` 新增静态 Web UI 托管、路径穿越防护与自托管 VAPID Web Push 订阅接口，并更新 `docker/Dockerfile.relay` 与 `docker/docker-compose.yml`。
 
-### Stage 2（3–5 周）：双向 CLI 托管 + 统一高危审批 + Web PWA 升主力
-- 升级 `@pocket-code/cli-agent` 为常驻双向会话驱动：Claude Code 双向 `stream-json` + `--permission-prompt-tool stdio`、Codex `codex app-server`、Gemini `gemini --acp`；持久化 `cliSessionId` 到 SQLite 并支持扫描接管电脑端已有会话。
-- 落地 4 档高危安全策略（`plan` / `safe` 默认 / `auto-edit` / `full-auto`），在 `cli-agent` 与 `agent-core` 共用同一套手机/Web 审批协议（断线超时 fail-closed 拒绝）。
-- 将 `packages/web` 升级为移动端优先 PWA 主力工作台（流式 Markdown/高亮、多文件 Diff 审查、高危审批卡、项目/会话管理、VAPID Web Push 后台推送），由 `relay`/`daemon` 默认托管；Android App 冻结新大功能作为轻量应急客户端保留。
-- 将 `sql.js` 全库同步落盘替换为原生 SQLite WAL 模式（`better-sqlite3` 或 Node 22+ `node:sqlite`）。
+## 后续路线图
 
 ### Stage 3（3–4 周）：跨端双向影子同步 + Web Geek 模式 + 开源发布
 - 抽离 `mobileSyncTransaction.ts` 的 FS 抽象为共享 `SyncFsAdapter`（Web OPFS / App FS 共用），**补齐反向 `sync-push` 通道**（带 `refs/pocket-code/pre-push` 保护性快照与冲突检测），彻底替代旧版逐文件全量 `workspaceSync.ts`。

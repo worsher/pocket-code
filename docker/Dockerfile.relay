@@ -1,21 +1,29 @@
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 RUN corepack enable && corepack prepare pnpm@10 --activate
 
 WORKDIR /app
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
 COPY packages/protocol-core/package.json packages/protocol-core/
+COPY packages/wire/package.json packages/wire/
+COPY packages/agent-core/package.json packages/agent-core/
+COPY packages/client-core/package.json packages/client-core/
+COPY packages/web/package.json packages/web/
 COPY packages/relay/package.json packages/relay/
 
-RUN pnpm install --frozen-lockfile --filter @pocket-code/relay...
+RUN pnpm install --frozen-lockfile --filter @pocket-code/relay... --filter @pocket-code/web...
 
 COPY packages/protocol-core/ packages/protocol-core/
+COPY packages/wire/ packages/wire/
+COPY packages/agent-core/ packages/agent-core/
+COPY packages/client-core/ packages/client-core/
+COPY packages/web/ packages/web/
 COPY packages/relay/ packages/relay/
 
-RUN pnpm --filter @pocket-code/relay... build
+RUN pnpm --filter @pocket-code/relay... build && pnpm --filter @pocket-code/web... build
 
 # ── Production ───────────────────────────────────────────
-FROM node:20-alpine
+FROM node:22-alpine
 
 RUN corepack enable && corepack prepare pnpm@10 --activate
 
@@ -28,12 +36,14 @@ RUN pnpm install --frozen-lockfile --prod --filter @pocket-code/relay...
 
 COPY --from=builder /app/packages/protocol-core/dist packages/protocol-core/dist/
 COPY --from=builder /app/packages/relay/dist packages/relay/dist/
+COPY --from=builder /app/packages/web/dist packages/web/dist/
 
 RUN chown -R node:node /app
 USER node
 
 ENV NODE_ENV=production \
-    PORT=3200
+    PORT=3200 \
+    WEB_DIST_DIR=/app/packages/web/dist
 
 EXPOSE 3200
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

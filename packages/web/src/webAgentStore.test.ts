@@ -36,6 +36,15 @@ const SETTINGS: WebSettings = {
   deviceId: "web_test",
 };
 
+function connectReady(store: WebAgentStore): FakeWebSocket {
+  store.connect();
+  const ws = FakeWebSocket.instances.at(-1)!;
+  ws.open();
+  ws.receive({ type: "session", sessionId: "s_1", backlogPending: true, approvalMode: "safe" });
+  ws.receive({ type: "session-ready", sessionId: "s_1" });
+  return ws;
+}
+
 describe("WebAgentStore", () => {
   beforeEach(() => {
     FakeWebSocket.instances = [];
@@ -58,20 +67,30 @@ describe("WebAgentStore", () => {
 
     store.sendMessage("改一下 README");
     const outbound = JSON.parse(ws.sent.at(-1)!);
-    expect(outbound).toMatchObject({ type: "message", content: "改一下 README" });
+    expect(outbound).toMatchObject({ type: "message", content: "改一下 README", model: "claude-code" });
     expect(outbound.turnId).toMatch(/^turn_/);
     expect(store.getState().messages).toHaveLength(2); // user + pending assistant
 
     ws.receive({ type: "text-delta", text: "好的" });
     ws.receive({ type: "tool-call", callId: "c1", name: "writeFile", args: { path: "README.md" } });
-    ws.receive({ type: "tool-result", callId: "c1", result: { success: true, newContent: "x" } });
-    ws.receive({ type: "done" });
+    ws.receive({
+      type: "tool-result",
+      callId: "c1",
+      result: { success: true, path: "README.md", oldContent: "old", newContent: "x" },
+    });
+    ws.receive({ type: "done", stopReason: "end_turn" });
 
     const state = store.getState();
     const assistant = state.messages.at(-1)!;
     expect(assistant.content).toBe("好的");
     expect(assistant.toolCalls).toHaveLength(1);
     expect(assistant.toolCalls![0].result).toMatchObject({ success: true });
+    expect(state.changedFiles["README.md"]).toMatchObject({
+      path: "README.md",
+      oldContent: "old",
+      newContent: "x",
+    });
+    expect(state.stopReason).toBe("end_turn");
     expect(state.phase).toBe("idle");
     expect(seen).toContain("generating");
   });
@@ -100,5 +119,122 @@ describe("WebAgentStore", () => {
     expect(store.getState().sessionId).toBe("s_1");
     ws.receive({ type: "error", error: "Unauthorized device" });
     expect(store.getState().authError).toContain("重新配对");
+  });
+
+  it("persists LAN authToken via onSettingsPatch", () => {
+    const patches: Partial<WebSettings>[] = [];
+    const store = new WebAgentStore(SETTINGS, (patch) => patches.push(patch));
+    store.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.receive({ type: "auth", token: "tok_lan_123", userId: "u_1" });
+    expect(patches).toContainEqual({ authToken: "tok_lan_123" });
+  });
+
+  it("handles approval-request lifecycle and policy switching", async () => {
+    const patches: Partial<WebSettings>[] = [];
+    const store = new WebAgentStore(SETTINGS, (patch) => patches.push(patch));
+    const ws = connectReady(store);
+
+    ws.receive({
+      type: "approval-request",
+      requestId: "apr_1",
+      toolName: "runCommand",
+      args: { command: "rm -rf build" },
+      riskLevel: "exec",
+      summary: "Execute rm -rf build",
+      timeoutMs: 300000,
+    });
+    expect(store.getState().pendingApprovals).toHaveLength(1);
+
+    const respondP = store.respondApproval("apr_1", "allow-once");
+    const aprFrame = JSON.parse(ws.sent.at(-1)!);
+    expect(aprFrame).toMatchObject({
+      type: "approval-response",
+      requestId: "apr_1",
+      decision: "allow-once",
+    });
+    ws.receive({ type: "approval-ack", requestId: "apr_1", accepted: true, _reqId: aprFrame._reqId });
+    await respondP;
+    expect(store.getState().pendingApprovals).toHaveLength(0);
+
+    const policyP = store.setApprovalPolicy("auto-edit");
+    const polFrame = JSON.parse(ws.sent.at(-1)!);
+    expect(polFrame).toMatchObject({ type: "set-approval-policy", mode: "auto-edit" });
+    ws.receive({ type: "approval-policy-updated", mode: "auto-edit", _reqId: polFrame._reqId });
+    await policyP;
+    expect(store.getState().approvalMode).toBe("auto-edit");
+    expect(patches.some((p) => p.approvalMode === "auto-edit")).toBe(true);
+  });
+
+  it("supports abort, goal updates, file-changed tracking, and CLI session adoption", async () => {
+    const store = new WebAgentStore(SETTINGS);
+    const ws = connectReady(store);
+
+    store.sendMessage("long task");
+    store.abort();
+    expect(JSON.parse(ws.sent.at(-1)!)).toEqual({ type: "abort" });
+    expect(store.getState().phase).toBe("idle");
+    expect(store.getState().stopReason).toBe("aborted");
+
+    ws.receive({
+      type: "goal-updated",
+      status: "active",
+      change: "lifecycle",
+      goal: "Ship Wave 2C",
+      stats: { turns: 1, inputTokens: 100, outputTokens: 50 },
+      maxTurns: 10,
+    });
+    expect(store.getState().goal).toMatchObject({ status: "active", goal: "Ship Wave 2C" });
+
+    ws.receive({ type: "file-changed", path: "src/app.ts", changeType: "modified" });
+    expect(store.getState().fileChangeSeq).toBe(1);
+    expect(store.getState().changedFiles["src/app.ts"]).toMatchObject({
+      path: "src/app.ts",
+      changeType: "modified",
+    });
+
+    const listP = store.loadCliSessions();
+    const listFrame = JSON.parse(ws.sent.at(-1)!);
+    ws.receive({
+      type: "cli-sessions-list",
+      _reqId: listFrame._reqId,
+      sessions: [
+        {
+          provider: "claude-code",
+          sessionId: "cli_abc",
+          title: "Refactor router",
+          updatedAt: 2000,
+          workspace: "/repo",
+        },
+      ],
+    });
+    await listP;
+    expect(store.getState().cliSessions).toHaveLength(1);
+
+    const adoptP = store.adoptCliSession("claude-code", "cli_abc");
+    const adoptFrame = JSON.parse(ws.sent.at(-1)!);
+    expect(adoptFrame).toMatchObject({
+      type: "adopt-cli-session",
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+    });
+    ws.receive({
+      type: "cli-session-adopted",
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+      _reqId: adoptFrame._reqId,
+    });
+    await adoptP;
+    expect(store.getState().activeCliSession).toEqual({
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+    });
+
+    store.startNewSession();
+    expect(store.getState().sessionId).toBeNull();
+    expect(store.getState().messages).toHaveLength(0);
+    expect(store.getState().goal).toBeNull();
+    expect(store.getState().activeCliSession).toBeNull();
   });
 });

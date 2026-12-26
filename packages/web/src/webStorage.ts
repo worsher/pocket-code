@@ -1,24 +1,35 @@
 // ── Web 端设置持久化(localStorage 注入,可测) ─────────────────
+import type { ApprovalPolicyModeType } from "@pocket-code/wire";
 
 export interface WebSettings {
   mode: "lan" | "relay";
   /** LAN 直连:ws://开发机IP:端口 */
   serverUrl: string;
+  /** LAN 模式匿名注册签发的持久 token */
+  authToken?: string;
   /** relay 模式:relay 地址(https/wss 均可,client-core 会归一化) */
   relayUrl: string;
   /** relay 配对产物 */
   relayMachineId: string;
   relayToken?: string;
+  relayPublicKey?: string;
+  relayKeyId?: string;
+  model?: string;
+  approvalMode?: ApprovalPolicyModeType;
+  sessionId?: string;
+  notificationsEnabled?: boolean;
   deviceId: string;
 }
 
 const KEY = "pocket-code-web-settings";
 
 const DEFAULTS: Omit<WebSettings, "deviceId"> = {
-  mode: "lan",
+  mode: "relay",
   serverUrl: "ws://localhost:8787",
   relayUrl: "",
   relayMachineId: "",
+  model: "claude-code",
+  approvalMode: "safe",
 };
 
 export function createSettingsStore(storage: Pick<Storage, "getItem" | "setItem">) {
@@ -31,7 +42,7 @@ export function createSettingsStore(storage: Pick<Storage, "getItem" | "setItem"
       /* 损坏的存档按空处理 */
     }
     const deviceId = parsed.deviceId || `web_${Math.random().toString(36).slice(2, 10)}`;
-    const settings = { ...DEFAULTS, ...parsed, deviceId };
+    const settings: WebSettings = { ...DEFAULTS, ...parsed, deviceId };
     if (!parsed.deviceId) storage.setItem(KEY, JSON.stringify(settings));
     return settings;
   }

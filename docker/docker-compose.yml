@@ -1,4 +1,4 @@
-# Self-hosted VPS Relay stack.
+# Self-hosted VPS Relay + Web PWA stack.
 # Run `daemon` on your own dev machine (NOT inside this VPS compose file):
 #   RELAY_URL=wss://relay.example.com RELAY_SECRET=... TUNNEL_ALLOWED_PORTS=3000,5173 pnpm dev:daemon
 #
@@ -20,4 +20,8 @@ services:
       - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}
       - TUNNEL_COOKIE_SECURE=${TUNNEL_COOKIE_SECURE:-true}
       - RELAY_DISCOVERY=${RELAY_DISCOVERY:-on}
+      - RELAY_SERVE_WEB=${RELAY_SERVE_WEB:-auto}
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:admin@localhost}
     restart: unless-stopped

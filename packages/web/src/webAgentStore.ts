@@ -1,16 +1,71 @@
-// ── Web 端 agent 编排(框架无关,对应 App useAgent 的最小子集) ──
-// 砍掉 RN 专属:AppState/通知/离线队列/geek 模式/会话存档。
+// ── Web 端 agent 编排(框架无关,移动端优先 PWA 主力工作台) ──
 
 import {
   ServerConnection,
   applyAgentEvent,
+  applyApprovalEvent,
   phaseFor,
   type ConnectionConfig,
   type ConnectionHandlers,
+  type ImageAttachment,
   type Message,
+  type PendingApproval,
   type StreamingPhase,
 } from "@pocket-code/client-core";
+import type {
+  AgentEventType,
+  ApprovalDecisionType,
+  ApprovalPolicyModeType,
+} from "@pocket-code/wire";
+import { notifyIfHidden } from "./webNotifications";
 import type { WebSettings } from "./webStorage";
+
+export type CliProvider = "claude-code" | "codex" | "gemini-cli";
+
+export interface ModelOption {
+  id: string;
+  label: string;
+  group: "cli" | "api";
+}
+
+export const WEB_MODEL_OPTIONS: ModelOption[] = [
+  { id: "claude-code", label: "Claude Code (CLI)", group: "cli" },
+  { id: "codex", label: "Codex (CLI)", group: "cli" },
+  { id: "gemini-cli", label: "Gemini CLI", group: "cli" },
+  { id: "claude-sonnet", label: "Claude Sonnet (API)", group: "api" },
+  { id: "gpt-4o", label: "GPT-4o (API)", group: "api" },
+  { id: "gemini-flash", label: "Gemini Flash (API)", group: "api" },
+  { id: "deepseek", label: "DeepSeek (API)", group: "api" },
+];
+
+export interface ChangedFileEntry {
+  path: string;
+  changeType: "created" | "modified" | "deleted";
+  oldContent?: string;
+  newContent?: string;
+  updatedAt: number;
+}
+
+export interface LocalCliSession {
+  provider: CliProvider;
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  workspace: string;
+}
+
+export interface GoalBannerState {
+  status: "active" | "paused" | "blocked" | "complete";
+  goal?: string;
+  stopReason?: string;
+  stats: { turns: number; inputTokens: number; outputTokens: number };
+  maxTurns?: number;
+}
+
+export interface UsageSnapshot {
+  inputTokens: number;
+  outputTokens: number;
+}
 
 export interface AgentState {
   messages: Message[];
@@ -18,47 +73,108 @@ export interface AgentState {
   connected: boolean;
   authError: string | null;
   sessionId: string | null;
+  model: string;
+  approvalMode: ApprovalPolicyModeType;
+  pendingApprovals: PendingApproval[];
+  changedFiles: Record<string, ChangedFileEntry>;
+  fileChangeSeq: number;
+  goal: GoalBannerState | null;
+  stopReason: string | null;
+  cliSessions: LocalCliSession[];
+  cliSessionsLoading: boolean;
+  cliSessionsError: string | null;
+  activeCliSession: { provider: CliProvider; cliSessionId: string } | null;
+  lastUsage: UsageSnapshot | null;
+  previewUrl: string | null;
+  notificationsEnabled: boolean;
+  actionError: string | null;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 export class WebAgentStore {
-  private state: AgentState = {
-    messages: [],
-    phase: "idle",
-    connected: false,
-    authError: null,
-    sessionId: null,
-  };
+  private state: AgentState;
   private listeners = new Set<() => void>();
+  private toolCallMeta = new Map<string, { name: string; path?: string }>();
   readonly conn: ServerConnection;
 
-  constructor(private settings: WebSettings) {
-    const config: ConnectionConfig = {
-      getServerUrl: () => (settings.mode === "relay" ? settings.relayUrl : settings.serverUrl),
-      isRelayMode: () => settings.mode === "relay",
-      getRelayOptions: () => ({
-        machineId: settings.relayMachineId,
-        deviceId: settings.deviceId,
-        token: settings.relayToken,
-      }),
-      getAuthToken: () => undefined, // LAN 模式走 register 流程
-      getDeviceId: () => settings.deviceId,
-      buildInitPayload: () => ({ sessionId: this.state.sessionId ?? undefined }),
-      isRelayPaired: () => !!(settings.relayToken && settings.relayMachineId),
+  constructor(
+    private settings: WebSettings,
+    private onSettingsPatch?: (patch: Partial<WebSettings>) => void
+  ) {
+    this.state = {
+      messages: [],
+      phase: "idle",
+      connected: false,
+      authError: null,
+      sessionId: settings.sessionId ?? null,
+      model: settings.model || "claude-code",
+      approvalMode: settings.approvalMode || "safe",
+      pendingApprovals: [],
+      changedFiles: {},
+      fileChangeSeq: 0,
+      goal: null,
+      stopReason: null,
+      cliSessions: [],
+      cliSessionsLoading: false,
+      cliSessionsError: null,
+      activeCliSession: null,
+      lastUsage: null,
+      previewUrl: null,
+      notificationsEnabled: Boolean(settings.notificationsEnabled),
+      actionError: null,
     };
-    const handlers: ConnectionHandlers = {
-      onAgentEvent: (ev) => {
-        const messages = applyAgentEvent(this.state.messages, ev);
-        const phase = phaseFor(ev) ?? this.state.phase;
-        this.setState({ messages, phase });
+
+    const config: ConnectionConfig = {
+      getServerUrl: () => (this.settings.mode === "relay" ? this.settings.relayUrl : this.settings.serverUrl),
+      isRelayMode: () => this.settings.mode === "relay",
+      getRelayOptions: () => ({
+        machineId: this.settings.relayMachineId,
+        deviceId: this.settings.deviceId,
+        token: this.settings.relayToken,
+        publicKey: this.settings.relayPublicKey,
+        keyId: this.settings.relayKeyId,
+      }),
+      getAuthToken: () => this.settings.authToken,
+      getDeviceId: () => this.settings.deviceId,
+      buildInitPayload: () => ({
+        ...(this.state.sessionId ? { sessionId: this.state.sessionId } : {}),
+        model: this.state.model,
+        approvalMode: this.state.approvalMode,
+      }),
+      isRelayPaired: () => Boolean(this.settings.relayToken && this.settings.relayMachineId),
+      onTokenPersist: (token, machineId) => {
+        this.persistSettings({ relayToken: token, relayMachineId: machineId });
       },
-      onAuth: () => {}, // LAN 匿名注册返回的 token 由 ServerConnection 自己回发 init
-      onSession: (sessionId) => this.setState({ sessionId }),
-      onSessionReady: () => this.setState({ connected: true }),
+      onEncryptionKeyPersist: (key) => {
+        this.persistSettings({ relayPublicKey: key.publicKey, relayKeyId: key.keyId });
+      },
+    };
+
+    const handlers: ConnectionHandlers = {
+      onAgentEvent: (ev) => this.handleAgentEvent(ev),
+      onAuth: (token) => {
+        this.persistSettings({ authToken: token });
+      },
+      onSession: (sessionId) => {
+        this.setState({ sessionId, actionError: null });
+        this.persistSettings({ sessionId });
+      },
+      onSessionReady: () => this.setState({ connected: true, authError: null }),
       onConnected: () => this.setState({ connected: false, authError: null }),
       onDisconnected: () => this.setState({ connected: false }),
       onAuthError: (message) => this.setState({ authError: message }),
-      onFileChanged: () => {}, // Files 页手动刷新,MVP 不做推送联动
+      onApprovalMode: (mode) => {
+        this.setState({ approvalMode: mode });
+        this.persistSettings({ approvalMode: mode });
+      },
+      onFileChanged: () => {
+        // Handled in onAgentEvent to avoid double-counting fileChangeSeq and to keep inline diffs.
+      },
     };
+
     this.conn = new ServerConnection(config, handlers);
   }
 
@@ -79,10 +195,24 @@ export class WebAgentStore {
     this.conn.disconnect();
   }
 
-  sendMessage(content: string): void {
+  clearActionError(): void {
+    if (this.state.actionError) this.setState({ actionError: null });
+  }
+
+  sendMessage(content: string, images?: ImageAttachment[]): void {
+    const trimmed = content.trim();
+    if (!trimmed && (!images || images.length === 0)) return;
+
     const now = Date.now();
     const turnId = `turn_${globalThis.crypto.randomUUID()}`;
-    const user: Message = { id: `u_${turnId}`, turnId, role: "user", content, timestamp: now };
+    const user: Message = {
+      id: `u_${turnId}`,
+      turnId,
+      role: "user",
+      content: trimmed,
+      ...(images && images.length > 0 ? { images } : {}),
+      timestamp: now,
+    };
     const pending: Message = {
       id: `a_${turnId}`,
       turnId,
@@ -91,7 +221,21 @@ export class WebAgentStore {
       timestamp: now,
       pending: true,
     };
-    const sent = this.conn.isReady && this.conn.sendRaw({ type: "message", turnId, content });
+
+    const payload: Record<string, unknown> = {
+      type: "message",
+      turnId,
+      content: trimmed || "请查看附件图片",
+      model: this.state.model,
+    };
+    if (images && images.length > 0) {
+      payload.images = images.map((img) => ({
+        base64: img.base64,
+        mimeType: img.mimeType,
+      }));
+    }
+
+    const sent = this.conn.isReady && this.conn.sendRaw(payload);
     if (!sent) {
       this.setState({
         messages: [
@@ -103,10 +247,252 @@ export class WebAgentStore {
       });
       return;
     }
+
     this.setState({
       messages: [...this.state.messages, user, pending],
       phase: "connecting",
+      stopReason: null,
+      actionError: null,
     });
+  }
+
+  abort(): void {
+    if (this.conn.isOpen) {
+      this.conn.sendRaw({ type: "abort" });
+    }
+    this.setState({ phase: "idle", stopReason: "aborted" });
+  }
+
+  setModel(model: string): void {
+    this.setState({ model });
+    this.persistSettings({ model });
+  }
+
+  async setApprovalPolicy(mode: ApprovalPolicyModeType): Promise<void> {
+    const previous = this.state.approvalMode;
+    this.setState({ approvalMode: mode, actionError: null });
+    this.persistSettings({ approvalMode: mode });
+    if (!this.conn.isReady) return;
+    try {
+      const resp = await this.conn.setApprovalPolicy(mode);
+      this.setState({ approvalMode: resp.mode });
+      this.persistSettings({ approvalMode: resp.mode });
+    } catch (err) {
+      this.setState({
+        approvalMode: previous,
+        actionError: `切换审批策略失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      this.persistSettings({ approvalMode: previous });
+    }
+  }
+
+  async respondApproval(
+    requestId: string,
+    decision: ApprovalDecisionType,
+    reason?: string
+  ): Promise<void> {
+    try {
+      const resp = await this.conn.sendApprovalResponse(requestId, decision, reason);
+      if (resp.accepted) {
+        this.setState({
+          pendingApprovals: this.state.pendingApprovals.filter((p) => p.requestId !== requestId),
+          actionError: null,
+        });
+      } else {
+        this.setState({
+          pendingApprovals: this.state.pendingApprovals.filter((p) => p.requestId !== requestId),
+          actionError: "该审批请求已失效或超时",
+        });
+      }
+    } catch (err) {
+      this.setState({
+        actionError: `提交审批失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
+  async loadCliSessions(): Promise<void> {
+    this.setState({ cliSessionsLoading: true, cliSessionsError: null });
+    try {
+      const resp = await this.conn.listCliSessions();
+      const sorted = [...(resp.sessions ?? [])].sort((a, b) => b.updatedAt - a.updatedAt);
+      this.setState({ cliSessions: sorted, cliSessionsLoading: false });
+    } catch (err) {
+      this.setState({
+        cliSessionsLoading: false,
+        cliSessionsError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async adoptCliSession(provider: CliProvider, cliSessionId: string): Promise<void> {
+    try {
+      const resp = await this.conn.adoptCliSession(provider, cliSessionId);
+      this.setState({
+        activeCliSession: { provider: resp.provider, cliSessionId: resp.cliSessionId },
+        model: resp.provider,
+        actionError: null,
+      });
+      this.persistSettings({ model: resp.provider });
+    } catch (err) {
+      this.setState({
+        actionError: `接管 CLI 会话失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      throw err;
+    }
+  }
+
+  createGoal(content: string, acceptance?: string): void {
+    const trimmed = content.trim();
+    if (!trimmed) return;
+    const turnId = `goal_${globalThis.crypto.randomUUID()}`;
+    const sent =
+      this.conn.isReady &&
+      this.conn.sendRaw({
+        type: "goal-create",
+        turnId,
+        content: trimmed,
+        ...(acceptance ? { acceptance } : {}),
+      });
+    if (!sent) {
+      this.setState({ actionError: "未连接，无法创建 Goal 任务" });
+      return;
+    }
+    this.setState({ actionError: null, phase: "connecting" });
+  }
+
+  controlGoal(action: "pause" | "resume" | "cancel"): void {
+    const payload: Record<string, unknown> = { type: "goal-control", action };
+    if (action === "resume") {
+      payload.turnId = `goal_${globalThis.crypto.randomUUID()}`;
+    }
+    if (!this.conn.isReady || !this.conn.sendRaw(payload)) {
+      this.setState({ actionError: "未连接，无法操作 Goal 任务" });
+    }
+  }
+
+  startNewSession(): void {
+    this.toolCallMeta.clear();
+    this.conn.disconnect();
+    this.conn.resetSessionCursor();
+    this.persistSettings({ sessionId: undefined });
+    this.setState({
+      messages: [],
+      phase: "idle",
+      sessionId: null,
+      pendingApprovals: [],
+      changedFiles: {},
+      goal: null,
+      stopReason: null,
+      activeCliSession: null,
+      lastUsage: null,
+      previewUrl: null,
+      actionError: null,
+    });
+    this.conn.connect();
+  }
+
+  setNotificationsEnabled(enabled: boolean): void {
+    this.setState({ notificationsEnabled: enabled });
+    this.persistSettings({ notificationsEnabled: enabled });
+  }
+
+  private handleAgentEvent(ev: AgentEventType): void {
+    const messages = applyAgentEvent(this.state.messages, ev);
+    const pendingApprovals = applyApprovalEvent(this.state.pendingApprovals, ev);
+    const phase = phaseFor(ev) ?? this.state.phase;
+    const patch: Partial<AgentState> = { messages, pendingApprovals, phase };
+
+    if (ev.type === "tool-call") {
+      const pathArg = typeof ev.args.path === "string" ? ev.args.path : undefined;
+      this.toolCallMeta.set(ev.callId, { name: ev.name, path: pathArg });
+    } else if (ev.type === "tool-result") {
+      const meta = this.toolCallMeta.get(ev.callId);
+      const res = ev.result;
+      if (
+        isObjectRecord(res) &&
+        res.success === true &&
+        typeof res.newContent === "string" &&
+        (meta?.name === "writeFile" || meta?.name === "editFile" || typeof res.oldContent === "string")
+      ) {
+        const filePath =
+          (typeof res.path === "string" && res.path) || meta?.path || "unknown";
+        const isNew = res.isNew === true || res.oldContent === undefined;
+        patch.changedFiles = {
+          ...this.state.changedFiles,
+          [filePath]: {
+            path: filePath,
+            changeType: isNew ? "created" : "modified",
+            oldContent: typeof res.oldContent === "string" ? res.oldContent : "",
+            newContent: res.newContent,
+            updatedAt: Date.now(),
+          },
+        };
+      }
+    } else if (ev.type === "file-changed") {
+      const existing = this.state.changedFiles[ev.path];
+      patch.fileChangeSeq = this.state.fileChangeSeq + 1;
+      patch.changedFiles = {
+        ...this.state.changedFiles,
+        [ev.path]: {
+          ...existing,
+          path: ev.path,
+          changeType: ev.changeType,
+          ...(typeof ev.oldContent === "string" ? { oldContent: ev.oldContent } : {}),
+          ...(typeof ev.newContent === "string" ? { newContent: ev.newContent } : {}),
+          updatedAt: Date.now(),
+        },
+      };
+    } else if (ev.type === "goal-updated") {
+      if (ev.change === "cleared") {
+        patch.goal = null;
+      } else {
+        patch.goal = {
+          status: ev.status,
+          goal: ev.goal ?? this.state.goal?.goal,
+          stopReason: ev.stopReason,
+          stats: ev.stats,
+          maxTurns: ev.maxTurns ?? this.state.goal?.maxTurns,
+        };
+      }
+    } else if (ev.type === "usage") {
+      patch.lastUsage = {
+        inputTokens: ev.inputTokens,
+        outputTokens: ev.outputTokens,
+      };
+    } else if (ev.type === "preview-available") {
+      patch.previewUrl = ev.url;
+    } else if (ev.type === "done") {
+      patch.stopReason = ev.stopReason ?? "end_turn";
+      if (ev.usage) {
+        patch.lastUsage = {
+          inputTokens: ev.usage.inputTokens,
+          outputTokens: ev.usage.outputTokens,
+        };
+      }
+      if (this.state.notificationsEnabled) {
+        notifyIfHidden("Pocket Code · 任务已完成", "远程会话已结束本轮执行", "pc-done");
+      }
+    } else if (ev.type === "approval-request") {
+      if (this.state.notificationsEnabled) {
+        notifyIfHidden(
+          "Pocket Code · 需要高危操作审批",
+          ev.summary || `${ev.toolName} (${ev.riskLevel})`,
+          `pc-apr-${ev.requestId}`
+        );
+      }
+    } else if (ev.type === "error") {
+      if (this.state.notificationsEnabled) {
+        notifyIfHidden("Pocket Code · 执行出错", ev.message, "pc-error");
+      }
+    }
+
+    this.setState(patch);
+  }
+
+  private persistSettings(patch: Partial<WebSettings>): void {
+    this.settings = { ...this.settings, ...patch };
+    this.onSettingsPatch?.(patch);
   }
 
   private setState(patch: Partial<AgentState>): void {

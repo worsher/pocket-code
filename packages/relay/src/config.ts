@@ -3,6 +3,9 @@
 // 并修复原实现 timingSafeEqual 在长度不等时抛异常的问题。
 
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
 
 /** 取 RELAY_SECRET,未设置/空白则抛错(启动 fail-fast)。 */
 export function requireRelaySecret(
@@ -94,4 +97,47 @@ export function getTunnelBaseDomain(
 ): string | null {
   const d = (env.TUNNEL_BASE_DOMAIN || "").trim();
   return d || null;
+}
+
+/**
+ * 解析 Web PWA 静态构建产物目录:
+ * - RELAY_SERVE_WEB=off 时禁用;
+ * - WEB_DIST_DIR 指定时直接采用;
+ * - 否则自动探测同级 ../web/dist(含 index.html)。
+ */
+export function getWebDistDir(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  if ((env.RELAY_SERVE_WEB || "auto").trim().toLowerCase() === "off") {
+    return null;
+  }
+  const explicit = (env.WEB_DIST_DIR || "").trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  const candidate = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "web",
+    "dist"
+  );
+  return fs.existsSync(path.join(candidate, "index.html")) ? candidate : null;
+}
+
+export interface VapidConfig {
+  publicKey: string;
+  privateKey: string;
+  subject: string;
+}
+
+/** 解析自托管 Web Push VAPID 配置;publicKey 与 privateKey 均非空时启用。 */
+export function getVapidConfig(
+  env: Record<string, string | undefined> = process.env
+): VapidConfig | null {
+  const publicKey = (env.VAPID_PUBLIC_KEY || "").trim();
+  const privateKey = (env.VAPID_PRIVATE_KEY || "").trim();
+  if (!publicKey || !privateKey) return null;
+  const subject = (env.VAPID_SUBJECT || "").trim() || "mailto:admin@localhost";
+  return { publicKey, privateKey, subject };
 }

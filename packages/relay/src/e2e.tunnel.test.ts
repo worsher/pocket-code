@@ -197,6 +197,7 @@ describe("E2E: relay + tunnel-client 反向隧道", () => {
         PORT: String(relayPort), RELAY_SECRET: SECRET,
         RELAY_DISCOVERY: "off", TUNNEL_TOKEN: "",
         TUNNEL_MODE: "subdomain", TUNNEL_BASE_DOMAIN: BASE,
+        RELAY_SERVE_WEB: "off",
       });
       await waitHealthy(relayPort);
       target = await startTarget();

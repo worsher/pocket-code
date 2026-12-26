@@ -1,7 +1,11 @@
 import { describe, it, expect, afterEach } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { createServer, request as httpRequest, type Server } from "http";
 import { createHttpHandler } from "./httpRouter.js";
 import { TunnelHub } from "./tunnelHub.js";
+import { WebPushRegistry } from "./webPush.js";
 
 interface Ctx { server: Server; port: number; hub: TunnelHub; frames: any[]; }
 
@@ -252,5 +256,138 @@ describe("createHttpHandler", () => {
     const t1 = Date.now();
     while (ctx.hub.size > 0 && Date.now() - t1 < 2000) await new Promise((r) => setTimeout(r, 10));
     expect(ctx.hub.size).toBe(0);
+  });
+
+  it("serves static Web PWA assets, SPA fallback, and rejects path traversal", async () => {
+    const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), "pc-relay-web-"));
+    const distDir = path.join(tempBase, "dist");
+    fs.mkdirSync(path.join(distDir, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(tempBase, "secret.txt"), "top-secret");
+    fs.writeFileSync(path.join(distDir, "index.html"), "<!doctype html><title>PC</title>");
+    fs.writeFileSync(path.join(distDir, "assets", "app.js"), "console.log('ok');");
+
+    const hub = new TunnelHub();
+    const server = createServer(
+      createHttpHandler({
+        tunnelHub: hub,
+        sendToDaemon: () => true,
+        getOnlineMachineCount: () => 1,
+        port: 0,
+        tunnelToken: null,
+        tunnelCookieSecure: false,
+        tunnelMode: "path",
+        tunnelBaseDomain: null,
+        webDistDir: distDir,
+      })
+    );
+    await new Promise<void>((r) => server.listen(0, () => r()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    ctxs.push({ server, hub, frames: [], port });
+
+    try {
+      const root = await fetch(`http://127.0.0.1:${port}/`);
+      expect(root.status).toBe(200);
+      expect(root.headers.get("cache-control")).toBe("no-cache");
+      expect(await root.text()).toContain("<title>PC</title>");
+
+      const spa = await fetch(`http://127.0.0.1:${port}/chat`);
+      expect(spa.status).toBe(200);
+      expect(spa.headers.get("cache-control")).toBe("no-cache");
+      expect(await spa.text()).toContain("<title>PC</title>");
+
+      const asset = await fetch(`http://127.0.0.1:${port}/assets/app.js`);
+      expect(asset.status).toBe(200);
+      expect(asset.headers.get("content-type")).toContain("application/javascript");
+      expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+      expect(await asset.text()).toBe("console.log('ok');");
+
+      const traversalRaw = await requestWithHost(port, "/../secret.txt", { host: "127.0.0.1" });
+      expect([400, 404]).toContain(traversalRaw.status);
+
+      const traversalEncoded = await requestWithHost(port, "/%2e%2e/secret.txt", {
+        host: "127.0.0.1",
+      });
+      expect([400, 404]).toContain(traversalEncoded.status);
+
+      const badTunnel = await fetch(`http://127.0.0.1:${port}/t/bad/99999/`);
+      expect(badTunnel.status).toBe(404);
+    } finally {
+      fs.rmSync(tempBase, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes Web Push VAPID key, validates subscribe endpoint, and handles unsubscribe", async () => {
+    const hub = new TunnelHub();
+    const webPush = new WebPushRegistry({ publicKey: "BEl6-test-vapid-key" });
+    const server = createServer(
+      createHttpHandler({
+        tunnelHub: hub,
+        sendToDaemon: () => true,
+        getOnlineMachineCount: () => 1,
+        port: 0,
+        tunnelToken: null,
+        tunnelCookieSecure: false,
+        tunnelMode: "path",
+        tunnelBaseDomain: null,
+        webPush,
+      })
+    );
+    await new Promise<void>((r) => server.listen(0, () => r()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    ctxs.push({ server, hub, frames: [], port });
+
+    const keyResp = await fetch(`http://127.0.0.1:${port}/api/push/vapid-public-key`);
+    expect(keyResp.status).toBe(200);
+    expect(await keyResp.json()).toEqual({ enabled: true, publicKey: "BEl6-test-vapid-key" });
+
+    const badHttp = await fetch(`http://127.0.0.1:${port}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceId: "web_1",
+        subscription: {
+          endpoint: "http://push.example.com/sub",
+          keys: { p256dh: "k1", auth: "a1" },
+        },
+      }),
+    });
+    expect(badHttp.status).toBe(400);
+
+    const badLocal = await fetch(`http://127.0.0.1:${port}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceId: "web_1",
+        subscription: {
+          endpoint: "https://localhost/sub",
+          keys: { p256dh: "k1", auth: "a1" },
+        },
+      }),
+    });
+    expect(badLocal.status).toBe(400);
+
+    const okSub = await fetch(`http://127.0.0.1:${port}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        deviceId: "web_1",
+        subscription: {
+          endpoint: "https://fcm.googleapis.com/fcm/send/abc123",
+          keys: { p256dh: "k1", auth: "a1" },
+        },
+      }),
+    });
+    expect(okSub.status).toBe(200);
+    expect(webPush.size).toBe(1);
+
+    const unsub = await fetch(`http://127.0.0.1:${port}/api/push/unsubscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deviceId: "web_1" }),
+    });
+    expect(unsub.status).toBe(200);
+    expect(webPush.size).toBe(0);
   });
 });

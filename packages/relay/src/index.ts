@@ -22,6 +22,7 @@ import { TunnelHub } from "./tunnelHub.js";
 import { WsTunnelHub } from "./wsTunnelHub.js";
 import { createUpgradeHandler, makeTunnelWss } from "./upgradeRouter.js";
 import { createHttpHandler } from "./httpRouter.js";
+import { WebPushRegistry } from "./webPush.js";
 import {
   requireRelaySecret,
   isDiscoveryEnabled,
@@ -29,6 +30,8 @@ import {
   isTunnelCookieSecure,
   getTunnelMode,
   getTunnelBaseDomain,
+  getWebDistDir,
+  getVapidConfig,
 } from "./config.js";
 import { createConnState, handleRelayInbound } from "./messageRouter.js";
 import {
@@ -68,6 +71,14 @@ console.log(
   `[Relay] Tunnel mode: ${TUNNEL_MODE}${TUNNEL_MODE === "subdomain" ? ` (base=${TUNNEL_BASE_DOMAIN})` : ""}`
 );
 
+const WEB_DIST_DIR = getWebDistDir();
+const VAPID_CONFIG = getVapidConfig();
+const webPush = new WebPushRegistry({ publicKey: VAPID_CONFIG?.publicKey ?? null });
+console.log(
+  `[Relay] Web PWA hosting: ${WEB_DIST_DIR ? WEB_DIST_DIR : "disabled"}` +
+    ` (Web Push VAPID: ${webPush.isEnabled() ? "on" : "off"})`
+);
+
 // ── 反向 HTTP 隧道枢纽(关联 http 请求与 tunnelId) ──
 const tunnelHub = new TunnelHub();
 
@@ -88,6 +99,8 @@ const httpServer = createServer(
     tunnelCookieSecure: TUNNEL_COOKIE_SECURE,
     tunnelMode: TUNNEL_MODE,
     tunnelBaseDomain: TUNNEL_BASE_DOMAIN,
+    webDistDir: WEB_DIST_DIR,
+    webPush,
   })
 );
 

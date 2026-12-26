@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { RelayClient } from "@pocket-code/client-core";
 import type { WebSettings } from "../webStorage";
 
@@ -14,8 +14,18 @@ export default function ConnectPage({ settings, onSave, onConnect }: Props) {
   const [relayUrl, setRelayUrl] = useState(settings.relayUrl);
   const [pairCode, setPairCode] = useState("");
   const [status, setStatus] = useState("");
-  const [paired, setPaired] = useState(!!(settings.relayToken && settings.relayMachineId));
+  const [paired, setPaired] = useState(Boolean(settings.relayToken && settings.relayMachineId));
   const [pairing, setPairing] = useState(false);
+
+  const suggestedRelayUrl = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    const { protocol, host, hostname } = window.location;
+    if (protocol === "https:") return `wss://${host}`;
+    if (protocol === "http:" && hostname !== "localhost" && hostname !== "127.0.0.1") {
+      return `ws://${host}`;
+    }
+    return "";
+  }, []);
 
   async function pair() {
     setPairing(true);
@@ -28,23 +38,31 @@ export default function ConnectPage({ settings, onSave, onConnect }: Props) {
       deviceName: "Pocket Code Web",
       onTokenPersist: (token, machineId) =>
         onSave({ relayToken: token, relayMachineId: machineId }),
+      onEncryptionKeyPersist: (key) =>
+        onSave({ relayPublicKey: key.publicKey, relayKeyId: key.keyId }),
     });
     client.connect();
     try {
       await new Promise<void>((res, rej) => {
         const timer = setTimeout(() => rej(new Error("连接 relay 超时")), 10000);
-        client.onopen = () => { clearTimeout(timer); res(); };
-        client.onerror = (e) => { clearTimeout(timer); rej(new Error(e.message)); };
+        client.onopen = () => {
+          clearTimeout(timer);
+          res();
+        };
+        client.onerror = (e) => {
+          clearTimeout(timer);
+          rej(new Error(e.message));
+        };
       });
       const resp = await client.pairDevice(pairCode.trim());
       if (!resp.success || !resp.token || !resp.machineId) {
         throw new Error(resp.error || "配对失败");
       }
       client.updateToken(resp.token, resp.machineId);
-      setStatus(`已配对:${resp.machineName || resp.machineId}`);
+      setStatus(`已配对: ${resp.machineName || resp.machineId}`);
       setPaired(true);
     } catch (err) {
-      setStatus(`配对失败:${err instanceof Error ? err.message : String(err)}`);
+      setStatus(`配对失败: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       client.close();
       setPairing(false);
@@ -58,34 +76,76 @@ export default function ConnectPage({ settings, onSave, onConnect }: Props) {
 
   return (
     <div className="connect-page">
-      <h1>Pocket Code</h1>
-      <div className="mode-switch">
-        <button className={mode === "lan" ? "active" : ""} onClick={() => setMode("lan")}>局域网直连</button>
-        <button className={mode === "relay" ? "active" : ""} onClick={() => setMode("relay")}>Relay 中继</button>
+      <div className="connect-card">
+        <div className="connect-brand">
+          <img src="/icon.svg" alt="Pocket Code" width={40} height={40} />
+          <h1>Pocket Code</h1>
+        </div>
+        <div className="mode-switch">
+          <button type="button" className={mode === "relay" ? "active" : ""} onClick={() => setMode("relay")}>
+            Relay 中继
+          </button>
+          <button type="button" className={mode === "lan" ? "active" : ""} onClick={() => setMode("lan")}>
+            局域网直连
+          </button>
+        </div>
+        {mode === "lan" ? (
+          <label>
+            Daemon 地址
+            <input
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder="ws://192.168.1.10:8787"
+            />
+          </label>
+        ) : (
+          <>
+            <label>
+              <span className="label-row">
+                <span>Relay 地址</span>
+                {!relayUrl && suggestedRelayUrl && (
+                  <button
+                    type="button"
+                    className="inline-fill-btn"
+                    onClick={() => setRelayUrl(suggestedRelayUrl)}
+                  >
+                    填入当前站点地址
+                  </button>
+                )}
+              </span>
+              <input
+                value={relayUrl}
+                onChange={(e) => setRelayUrl(e.target.value)}
+                placeholder="wss://relay.example.com"
+              />
+            </label>
+            <label>
+              配对码
+              <input
+                value={pairCode}
+                onChange={(e) => setPairCode(e.target.value)}
+                placeholder="daemon 显示的 8 位码"
+              />
+            </label>
+            <button type="button" onClick={() => void pair()} disabled={!relayUrl || !pairCode || pairing}>
+              {pairing ? "配对中…" : "配对"}
+            </button>
+            {paired && <div className="hint paired-hint">✓ 已有配对凭证，可直接连接</div>}
+          </>
+        )}
+        <button
+          type="button"
+          className="primary"
+          onClick={connect}
+          disabled={mode === "relay" && !paired}
+        >
+          连接
+        </button>
+        {status && <div className="status">{status}</div>}
+        <p className="hint">
+          提示：https 部署下浏览器会阻断 ws:// 局域网直连（mixed-content）；本地 http 开发页或 relay(wss) 不受影响。
+        </p>
       </div>
-      {mode === "lan" ? (
-        <label>Daemon 地址
-          <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} placeholder="ws://192.168.1.10:8787" />
-        </label>
-      ) : (
-        <>
-          <label>Relay 地址
-            <input value={relayUrl} onChange={(e) => setRelayUrl(e.target.value)} placeholder="wss://aigc.zj.cn/relay" />
-          </label>
-          <label>配对码
-            <input value={pairCode} onChange={(e) => setPairCode(e.target.value)} placeholder="daemon 显示的 8 位码" />
-          </label>
-          <button onClick={pair} disabled={!relayUrl || !pairCode || pairing}>{pairing ? "配对中…" : "配对"}</button>
-          {paired && <div className="hint">已有配对凭证,可直接连接</div>}
-        </>
-      )}
-      <button className="primary" onClick={connect} disabled={mode === "relay" && !paired}>
-        连接
-      </button>
-      {status && <div className="status">{status}</div>}
-      <p className="hint">
-        提示:https 部署下浏览器会阻断 ws:// 局域网直连(mixed-content);本地 http 开发页或 relay(wss)不受影响。
-      </p>
     </div>
   );
 }
