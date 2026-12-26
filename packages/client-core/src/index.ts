@@ -27,3 +27,25 @@ export type {
   GitWorkspaceImportArgs,
   GitWorkspaceOperationArgs,
 } from "./serverConnection";
+export {
+  dirnamePosix,
+  normalizeImport,
+  parseEntryHtml,
+  rewriteEntryHtml,
+  isHttpUrl,
+  isRelative,
+  esmShUrl,
+  joinHttpUrl,
+  parseBuilderMsg,
+  createBuildSession,
+  fnv1aHex,
+  cacheKeyForUrl,
+  buildLocalPreviewDocument,
+} from "./previewBuilder";
+export type {
+  BuilderMsg,
+  HostMsg,
+  BuilderIo,
+  BuildCallbacks,
+  LocalPreviewResult,
+} from "./previewBuilder";

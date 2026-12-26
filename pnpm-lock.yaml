@@ -369,6 +369,9 @@ importers:
       '@pocket-code/wire':
         specifier: workspace:*
         version: link:../wire
+      '@pocket-code/workspace-core':
+        specifier: workspace:*
+        version: link:../workspace-core
       react:
         specifier: 19.1.0
         version: 19.1.0

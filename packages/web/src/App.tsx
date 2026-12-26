@@ -3,6 +3,7 @@ import ConnectPage from "./pages/ConnectPage";
 import ChatPage from "./pages/ChatPage";
 import FilesPage from "./pages/FilesPage";
 import DiffDrawer from "./components/DiffDrawer";
+import GeekPanel from "./components/GeekPanel";
 import { createSettingsStore, type WebSettings } from "./webStorage";
 import { WebAgentStore } from "./webAgentStore";
 import { useWebAgent } from "./useWebAgent";
@@ -12,20 +13,46 @@ import {
   isNotificationSupported,
 } from "./webNotifications";
 
-type TabKey = "chat" | "diff" | "files";
+type TabKey = "chat" | "diff" | "files" | "geek";
 
 export default function App() {
   const settingsStore = useMemo(() => createSettingsStore(window.localStorage), []);
   const [store, setStore] = useState<WebAgentStore | null>(null);
+  const [offlineGeek, setOfflineGeek] = useState(false);
   const [tab, setTab] = useState<TabKey>("chat");
   const [deviceId, setDeviceId] = useState(() => settingsStore.load().deviceId);
+
+  if (offlineGeek && !store) {
+    return (
+      <div className="app">
+        <header className="topbar">
+          <div className="brand">
+            <span className="conn-dot off" title="离线模式" />
+            <span className="brand-name">Pocket Code · 离线 Geek 模式</span>
+          </div>
+          <div className="topbar-actions">
+            <button type="button" onClick={() => setOfflineGeek(false)}>
+              返回连接
+            </button>
+          </div>
+        </header>
+        <main className="content">
+          <div className="tab-pane">
+            <GeekPanel store={null} />
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   if (!store) {
     return (
       <ConnectPage
         settings={settingsStore.load()}
         onSave={(p) => settingsStore.save(p)}
+        onEnterOfflineGeek={() => setOfflineGeek(true)}
         onConnect={(s: WebSettings) => {
+          setOfflineGeek(false);
           setDeviceId(s.deviceId);
           const st = new WebAgentStore(s, (patch) => {
             settingsStore.save(patch);
@@ -121,6 +148,13 @@ function Main({
           >
             Files
           </button>
+          <button
+            type="button"
+            className={tab === "geek" ? "active" : ""}
+            onClick={() => onTab("geek")}
+          >
+            Geek
+          </button>
         </nav>
         <div className="topbar-actions">
           {isNotificationSupported() && (
@@ -150,6 +184,9 @@ function Main({
         <div className={`tab-pane${tab === "files" ? "" : " hidden"}`}>
           <FilesPage store={store} />
         </div>
+        <div className={`tab-pane${tab === "geek" ? "" : " hidden"}`}>
+          <GeekPanel store={store} />
+        </div>
       </main>
       <nav className="mobile-bottom-nav" aria-label="主导航">
         <button
@@ -174,6 +211,13 @@ function Main({
           onClick={() => onTab("files")}
         >
           <span className="nav-label">Files</span>
+        </button>
+        <button
+          type="button"
+          className={tab === "geek" ? "active" : ""}
+          onClick={() => onTab("geek")}
+        >
+          <span className="nav-label">Geek</span>
         </button>
       </nav>
     </div>

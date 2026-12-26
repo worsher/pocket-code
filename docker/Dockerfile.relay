@@ -6,6 +6,7 @@ WORKDIR /app
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
 COPY packages/protocol-core/package.json packages/protocol-core/
 COPY packages/wire/package.json packages/wire/
+COPY packages/workspace-core/package.json packages/workspace-core/
 COPY packages/agent-core/package.json packages/agent-core/
 COPY packages/client-core/package.json packages/client-core/
 COPY packages/web/package.json packages/web/
@@ -15,6 +16,7 @@ RUN pnpm install --frozen-lockfile --filter @pocket-code/relay... --filter @pock
 
 COPY packages/protocol-core/ packages/protocol-core/
 COPY packages/wire/ packages/wire/
+COPY packages/workspace-core/ packages/workspace-core/
 COPY packages/agent-core/ packages/agent-core/
 COPY packages/client-core/ packages/client-core/
 COPY packages/web/ packages/web/

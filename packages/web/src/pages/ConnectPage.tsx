@@ -6,9 +6,10 @@ interface Props {
   settings: WebSettings;
   onSave(patch: Partial<WebSettings>): WebSettings;
   onConnect(settings: WebSettings): void;
+  onEnterOfflineGeek?(): void;
 }
 
-export default function ConnectPage({ settings, onSave, onConnect }: Props) {
+export default function ConnectPage({ settings, onSave, onConnect, onEnterOfflineGeek }: Props) {
   const [mode, setMode] = useState<WebSettings["mode"]>(settings.mode);
   const [serverUrl, setServerUrl] = useState(settings.serverUrl);
   const [relayUrl, setRelayUrl] = useState(settings.relayUrl);
@@ -141,6 +142,11 @@ export default function ConnectPage({ settings, onSave, onConnect }: Props) {
         >
           连接
         </button>
+        {onEnterOfflineGeek && (
+          <button type="button" onClick={onEnterOfflineGeek}>
+            离线 Geek 应急模式（本地 OPFS + 预览）
+          </button>
+        )}
         {status && <div className="status">{status}</div>}
         <p className="hint">
           提示：https 部署下浏览器会阻断 ws:// 局域网直连（mixed-content）；本地 http 开发页或 relay(wss) 不受影响。

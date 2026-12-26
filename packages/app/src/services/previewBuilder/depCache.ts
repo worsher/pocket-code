@@ -1,22 +1,9 @@
-// CDN 依赖缓存:纯 key 函数(vitest 测)+ expo-fs 薄读写(不测,惰性 require
-// 以免 vitest 加载本文件时拖入 expo)。存 Paths.cache/preview-deps/<key>。
+// CDN 依赖缓存:纯 key 函数由 @pocket-code/client-core 提供 + expo-fs 薄读写。
+import { cacheKeyForUrl, fnv1aHex } from "@pocket-code/client-core";
+
+export { fnv1aHex, cacheKeyForUrl };
 
 declare function require(name: string): any;
-
-export function fnv1aHex(s: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-
-export function cacheKeyForUrl(url: string): string {
-  const tailRaw = url.slice(url.lastIndexOf("/") + 1);
-  const tail = tailRaw.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 40) || "dep";
-  return `${fnv1aHex(url)}-${tail}`;
-}
 
 const CACHE_DIR = "preview-deps";
 
