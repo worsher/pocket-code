@@ -3,6 +3,31 @@
 // 变体逐字相同(消费方可用编译期恒等函数映射,漂移即 tsc 报错)。
 // 纯 TS 类型,零运行时依赖;运行时校验用 isCliEvent(./isCliEvent.js)。
 
+export type CliApprovalMode = "plan" | "safe" | "auto-edit" | "full-auto";
+
+export interface CliApprovalRequest {
+  requestId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  summary?: string;
+}
+
+export interface CliApprovalDecision {
+  allow: boolean;
+  reason?: string;
+  updatedInput?: Record<string, unknown>;
+}
+
+export type CliApprovalHandler = (req: CliApprovalRequest) => Promise<CliApprovalDecision>;
+
+export interface CliControlContext {
+  writeStdin(line: string): void;
+  endStdin(): void;
+  onApproval?: CliApprovalHandler;
+  pauseIdleTimer(): void;
+  resumeIdleTimer(): void;
+}
+
 /** CLI 适配层产出的归一化事件(8 变体判别联合)。 */
 export type CliEvent =
   | { type: "text-delta"; text: string }
@@ -22,6 +47,11 @@ export interface CliSpawnContext {
   customPrompt?: string;
   /** claude 续接:上轮捕获的 session_id(有则 buildSpawn 加 --resume)。 */
   resumeSessionId?: string;
+  /**
+   * High-risk approval mode. When omitted or "full-auto", adapters keep the
+   * legacy non-interactive one-shot mode; otherwise bidirectional protocols are used.
+   */
+  approvalMode?: CliApprovalMode;
 }
 
 /** 子进程 spawn 规格(由上层运行器据此 spawn)。 */
@@ -30,6 +60,10 @@ export interface CliSpawnSpec {
   args: string[];
   env: NodeJS.ProcessEnv;
   cwd: string;
+  /** Keep stdin open for bidirectional JSON control / approval responses. */
+  keepStdinOpen?: boolean;
+  /** Lines written to stdin immediately after spawning (newline appended). */
+  initialStdinLines?: string[];
 }
 
 export interface CliAgentAdapter {
@@ -52,4 +86,9 @@ export interface CliAgentAdapter {
   createParser?(): (line: string) => CliEvent[];
   /** 可选:从 stdout 一行提取底层 CLI 的 session_id(claude stream-json init 消息)。首次命中即被 runner 记住。 */
   extractSessionId?(line: string): string | undefined;
+  /**
+   * Optional bidirectional control-frame handler. Return true if the line was
+   * consumed as a control message and should not be forwarded to parse().
+   */
+  handleControlLine?(line: string, ctx: CliControlContext): boolean;
 }

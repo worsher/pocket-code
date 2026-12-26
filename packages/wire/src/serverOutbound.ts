@@ -236,6 +236,27 @@ export const ApprovalAckMsg = z.object({
   _reqId: z.string().optional(),
 });
 
+export const LocalCliSessionEntry = z.object({
+  provider: z.enum(["claude-code", "codex", "gemini-cli"]),
+  sessionId: z.string(),
+  title: z.string(),
+  updatedAt: z.number(),
+  workspace: z.string(),
+});
+
+export const CliSessionsListMsg = z.object({
+  type: z.literal("cli-sessions-list"),
+  sessions: z.array(LocalCliSessionEntry),
+  _reqId: z.string().optional(),
+});
+
+export const CliSessionAdoptedMsg = z.object({
+  type: z.literal("cli-session-adopted"),
+  provider: z.enum(["claude-code", "codex", "gemini-cli"]),
+  cliSessionId: z.string(),
+  _reqId: z.string().optional(),
+});
+
 export const ServerErrorMsg = z.object({
   type: z.literal("error"),
   error: z.string(),
@@ -264,6 +285,8 @@ export const ServerOutbound = z.union([
   GitOperationResultMsg,
   ApprovalPolicyUpdatedMsg,
   ApprovalAckMsg,
+  CliSessionsListMsg,
+  CliSessionAdoptedMsg,
   ServerErrorMsg,
   ResyncRequiredMsg,
 ]);

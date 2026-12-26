@@ -1244,4 +1244,47 @@ describe("ServerConnection", () => {
     await expect(pMode).resolves.toMatchObject({ mode: "auto-edit" });
     expect(onApprovalMode).toHaveBeenLastCalledWith("auto-edit");
   });
+
+  it("supports listCliSessions and adoptCliSession RPCs", async () => {
+    vi.useFakeTimers();
+    const conn = new ServerConnection(makeConfig(), makeHandlers());
+    conn.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+
+    const pList = conn.listCliSessions();
+    const reqList = JSON.parse(ws.sent.at(-1)!);
+    expect(reqList.type).toBe("list-cli-sessions");
+    ws.receive({
+      type: "cli-sessions-list",
+      _reqId: reqList._reqId,
+      sessions: [
+        {
+          provider: "claude-code",
+          sessionId: "cc_1",
+          title: "Fix bug",
+          updatedAt: 100,
+          workspace: "/w",
+        },
+      ],
+    });
+    await expect(pList).resolves.toMatchObject({
+      sessions: [expect.objectContaining({ sessionId: "cc_1" })],
+    });
+
+    const pAdopt = conn.adoptCliSession("claude-code", "cc_1");
+    const reqAdopt = JSON.parse(ws.sent.at(-1)!);
+    expect(reqAdopt).toMatchObject({
+      type: "adopt-cli-session",
+      provider: "claude-code",
+      cliSessionId: "cc_1",
+    });
+    ws.receive({
+      type: "cli-session-adopted",
+      _reqId: reqAdopt._reqId,
+      provider: "claude-code",
+      cliSessionId: "cc_1",
+    });
+    await expect(pAdopt).resolves.toMatchObject({ cliSessionId: "cc_1" });
+  });
 });

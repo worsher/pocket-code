@@ -539,7 +539,9 @@ export class ServerConnection {
         data.type === "git-credential-result" ||
         data.type === "git-operation-result" ||
         data.type === "approval-policy-updated" ||
-        data.type === "approval-ack": {
+        data.type === "approval-ack" ||
+        data.type === "cli-sessions-list" ||
+        data.type === "cli-session-adopted": {
         if (data.type === "approval-policy-updated" && typeof data.mode === "string") {
           this.handlers.onApprovalMode?.(data.mode as ApprovalPolicyModeType);
         }
@@ -725,6 +727,44 @@ export class ServerConnection {
       reqId,
       10_000,
       "Set approval policy"
+    );
+  }
+
+  listCliSessions(): Promise<{
+    type: "cli-sessions-list";
+    sessions: Array<{
+      provider: "claude-code" | "codex" | "gemini-cli";
+      sessionId: string;
+      title: string;
+      updatedAt: number;
+      workspace: string;
+    }>;
+    _reqId?: string;
+  }> {
+    const reqId = `cls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      { type: "list-cli-sessions", _reqId: reqId },
+      reqId,
+      10_000,
+      "List CLI sessions"
+    );
+  }
+
+  adoptCliSession(
+    provider: "claude-code" | "codex" | "gemini-cli",
+    cliSessionId: string
+  ): Promise<{
+    type: "cli-session-adopted";
+    provider: "claude-code" | "codex" | "gemini-cli";
+    cliSessionId: string;
+    _reqId?: string;
+  }> {
+    const reqId = `cla_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      { type: "adopt-cli-session", provider, cliSessionId, _reqId: reqId },
+      reqId,
+      10_000,
+      "Adopt CLI session"
     );
   }
 

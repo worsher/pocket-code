@@ -319,6 +319,18 @@ export const SetApprovalPolicyMessage = z.object({
   _reqId: optStr(128),
 });
 
+export const ListCliSessionsMessage = z.object({
+  type: z.literal("list-cli-sessions"),
+  _reqId: optStr(128),
+});
+
+export const AdoptCliSessionMessage = z.object({
+  type: z.literal("adopt-cli-session"),
+  provider: z.enum(["claude-code", "codex", "gemini-cli"]),
+  cliSessionId: z.string().min(1).max(256),
+  _reqId: optStr(128),
+});
+
 /** Discriminated union of all valid business messages */
 export const WsMessage = z.discriminatedUnion("type", [
   RegisterMessage,
@@ -336,6 +348,8 @@ export const WsMessage = z.discriminatedUnion("type", [
   GoalControlMessage,
   ApprovalResponseMessage,
   SetApprovalPolicyMessage,
+  ListCliSessionsMessage,
+  AdoptCliSessionMessage,
   SyncPullMessage,
   SyncFileMessage,
   ReleaseWorkspaceWriterMessage,
@@ -352,6 +366,8 @@ export const WsMessage = z.discriminatedUnion("type", [
 export type WsMessageType = z.infer<typeof WsMessage>;
 export type ApprovalResponseMessageType = z.infer<typeof ApprovalResponseMessage>;
 export type SetApprovalPolicyMessageType = z.infer<typeof SetApprovalPolicyMessage>;
+export type ListCliSessionsMessageType = z.infer<typeof ListCliSessionsMessage>;
+export type AdoptCliSessionMessageType = z.infer<typeof AdoptCliSessionMessage>;
 export type GitCredentialProviderType = z.infer<typeof GitCredentialProvider>;
 export type GitCredentialAuthKindType = z.infer<typeof GitCredentialAuthKind>;
 export type GitCredentialProfileType = z.infer<typeof GitCredentialProfile>;

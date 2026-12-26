@@ -4,6 +4,7 @@
 
 import { createSession, runAgent, type AgentSession } from "./agent.js";
 import { ApprovalCoordinator, defaultApprovalMode } from "./approvalCoordinator.js";
+import { discoverLocalCliSessions } from "./cli/index.js";
 import { getServerV2Root, getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
 import { buildToolRegistry } from "@pocket-code/agent-core";
 import { createNodeBackend } from "./nodeBackend.js";
@@ -35,6 +36,7 @@ import {
   claimTurnJournal,
   completeTurnJournal,
   saveSessionGoal,
+  saveSessionCliSessions,
   getWorkspaceAuthorityId,
   getWorkspaceProject,
   deleteWorkspaceProject,
@@ -1918,6 +1920,39 @@ export function createMessageHandler(
               type: "approval-ack",
               requestId: msg.requestId,
               accepted,
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
+            break;
+          }
+
+          case "list-cli-sessions": {
+            if (!session) {
+              send({ type: "error", error: "No session. Send init first." });
+              return;
+            }
+            const found = await discoverLocalCliSessions(session.workspace);
+            send({
+              type: "cli-sessions-list",
+              sessions: found,
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
+            break;
+          }
+
+          case "adopt-cli-session": {
+            if (!session) {
+              send({ type: "error", error: "No session. Send init first." });
+              return;
+            }
+            session.cliSessions = {
+              ...(session.cliSessions ?? {}),
+              [msg.provider]: msg.cliSessionId,
+            };
+            saveSessionCliSessions(session.sessionId, session.cliSessions);
+            send({
+              type: "cli-session-adopted",
+              provider: msg.provider,
+              cliSessionId: msg.cliSessionId,
               ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
             break;

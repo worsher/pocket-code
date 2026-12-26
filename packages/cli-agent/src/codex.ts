@@ -1,10 +1,16 @@
 // ── codex 适配器 ────────────────────────────────────────────
-// codex exec --json 的 JSONL 事件流 → 归一化 CliEvent。
-// fixture 依据:2026-07-06 真机 codex-cli 0.142.5(见 P8 计划背景事实)。
-// env 不清理:codex 认自己的 ~/.codex/config.toml(镜像/模型为用户主动配置),
-// 与 claude 适配器"清 ANTHROPIC_*"策略相反且有意。
+// 支持双模式:
+// - 缺省/full-auto (或 CODEX_CLI_MODE=exec): 既有 codex exec --json;
+// - plan/safe/auto-edit: 官方 codex app-server JSON-RPC 2.0 双向协议,
+//   将命令/文件审批桥接给上层审批回调。
 
-import type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec, CliEvent } from "./types.js";
+import type {
+  CliAgentAdapter,
+  CliControlContext,
+  CliEvent,
+  CliSpawnContext,
+  CliSpawnSpec,
+} from "./types.js";
 import { sanitizeCliEnv } from "./env.js";
 
 interface CodexItem {
@@ -18,10 +24,14 @@ interface CodexItem {
   changes?: Array<{ path?: string; kind?: string }>;
   server?: string;
   tool?: string;
+  arguments?: Record<string, unknown>;
+  input?: Record<string, unknown>;
 }
 
 interface CodexLine {
   type?: string;
+  method?: string;
+  params?: Record<string, unknown>;
   item?: CodexItem;
   usage?: { input_tokens?: number; output_tokens?: number };
   message?: string;
@@ -34,6 +44,20 @@ const KIND_TO_CHANGE: Record<string, "created" | "modified" | "deleted"> = {
   delete: "deleted",
 };
 
+function codexPolicyParams(mode: CliSpawnContext["approvalMode"]): {
+  approvalPolicy: string;
+  sandbox: string;
+} {
+  switch (mode) {
+    case "plan":
+      return { approvalPolicy: "untrusted", sandbox: "read-only" };
+    case "auto-edit":
+      return { approvalPolicy: "on-request", sandbox: "workspace-write" };
+    default:
+      return { approvalPolicy: "untrusted", sandbox: "workspace-write" };
+  }
+}
+
 export const codexAdapter = {
   id: "codex",
   supportsResume: false,
@@ -42,6 +66,56 @@ export const codexAdapter = {
     const message = ctx.customPrompt?.trim()
       ? `## Project Instructions\n${ctx.customPrompt.trim()}\n\n${userMessage}`
       : userMessage;
+    const env = sanitizeCliEnv(process.env, [
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "GOOGLE_GENERATIVE_AI_API_KEY",
+      "GEMINI_API_KEY",
+    ]);
+    const useAppServer =
+      !!ctx.approvalMode &&
+      ctx.approvalMode !== "full-auto" &&
+      process.env.CODEX_CLI_MODE !== "exec";
+
+    if (useAppServer) {
+      const { approvalPolicy, sandbox } = codexPolicyParams(ctx.approvalMode);
+      const threadMsg = ctx.resumeSessionId
+        ? {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "thread/resume",
+            params: { threadId: ctx.resumeSessionId },
+          }
+        : {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "thread/start",
+            params: { cwd: ctx.workspace, approvalPolicy, sandbox },
+          };
+      return {
+        cmd: process.env.CODEX_CLI_PATH || "codex",
+        args: ["app-server"],
+        env,
+        cwd: ctx.workspace,
+        keepStdinOpen: true,
+        initialStdinLines: [
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: { clientInfo: { name: "pocket-code", version: "0.2.0" } },
+          }),
+          JSON.stringify(threadMsg),
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "turn/start",
+            params: { input: [{ type: "text", text: message }] },
+          }),
+        ],
+      };
+    }
+
     return {
       cmd: process.env.CODEX_CLI_PATH || "codex",
       args: [
@@ -52,14 +126,86 @@ export const codexAdapter = {
         "--dangerously-bypass-approvals-and-sandbox",
         message,
       ],
-      env: sanitizeCliEnv(process.env, [
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "GOOGLE_GENERATIVE_AI_API_KEY",
-        "GEMINI_API_KEY",
-      ]),
+      env,
       cwd: ctx.workspace,
     };
+  },
+
+  handleControlLine(line: string, controlCtx: CliControlContext): boolean {
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    let msg: any;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    if (!msg || typeof msg !== "object") return false;
+
+    if (
+      msg.id !== undefined &&
+      (msg.method === "item/commandExecution/requestApproval" ||
+        msg.method === "item/fileChange/requestApproval")
+    ) {
+      const params = (msg.params && typeof msg.params === "object"
+        ? msg.params
+        : {}) as Record<string, unknown>;
+      const isExec = msg.method === "item/commandExecution/requestApproval";
+      const toolName = isExec ? "command_execution" : "Edit";
+      const args = isExec
+        ? { command: params.command ?? params.cmd ?? "" }
+        : params;
+      controlCtx.pauseIdleTimer();
+      const approvePromise = controlCtx.onApproval
+        ? controlCtx.onApproval({ requestId: String(msg.id), toolName, args })
+        : Promise.resolve({ allow: false, reason: "No approval handler configured" });
+      void approvePromise
+        .catch((err) => ({
+          allow: false,
+          reason: err instanceof Error ? err.message : String(err),
+        }))
+        .then((decision) => {
+          controlCtx.writeStdin(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: { decision: decision.allow ? "accept" : "decline" },
+            })
+          );
+        })
+        .finally(() => {
+          controlCtx.resumeIdleTimer();
+        });
+      return true;
+    }
+
+    if (msg.method === "turn/completed") {
+      controlCtx.endStdin();
+      return false; // Let parseLine emit usage
+    }
+
+    return false;
+  },
+
+  extractSessionId(line: string): string | undefined {
+    const trimmed = line.trim();
+    if (!trimmed) return undefined;
+    try {
+      const msg = JSON.parse(trimmed) as {
+        type?: string;
+        thread_id?: string;
+        result?: { thread?: { id?: string } };
+      };
+      if (msg.type === "thread.started" && typeof msg.thread_id === "string") {
+        return msg.thread_id;
+      }
+      if (typeof msg.result?.thread?.id === "string") {
+        return msg.result.thread.id;
+      }
+    } catch {
+      /* ignore non-JSON */
+    }
+    return undefined;
   },
 
   parseLine(line: string): CliEvent[] {
@@ -72,6 +218,36 @@ export const codexAdapter = {
       return [];
     }
     if (!evt || typeof evt !== "object") return [];
+
+    // codex app-server JSON-RPC notifications
+    if (typeof evt.method === "string") {
+      const params = evt.params ?? {};
+      switch (evt.method) {
+        case "item/agentMessage/delta":
+          return typeof params.delta === "string" && params.delta.length > 0
+            ? [{ type: "text-delta", text: params.delta }]
+            : [];
+        case "item/reasoning/delta":
+          return typeof params.delta === "string" && params.delta.length > 0
+            ? [{ type: "reasoning-delta", text: params.delta }]
+            : [];
+        case "turn/completed": {
+          const usage = (params as { usage?: { input_tokens?: number; output_tokens?: number } })
+            .usage;
+          return usage
+            ? [
+                {
+                  type: "usage",
+                  inputTokens: usage.input_tokens ?? 0,
+                  outputTokens: usage.output_tokens ?? 0,
+                },
+              ]
+            : [];
+        }
+        default:
+          return [];
+      }
+    }
 
     switch (evt.type) {
       case "item.started": {
@@ -87,7 +263,7 @@ export const codexAdapter = {
           return [{
             type: "tool-call", callId: item.id,
             name: `${item.server ?? "mcp"}.${item.tool ?? "tool"}`,
-            args: {},
+            args: item.arguments ?? item.input ?? {},
           }];
         }
         return [];
@@ -142,7 +318,6 @@ export const codexAdapter = {
       case "turn.failed":
         return [{ type: "error", message: evt.error?.message ?? "codex turn failed" }];
 
-      // thread.started / turn.started / item.updated(增量,按完整消息出 text 的既有取舍) 等忽略
       default:
         return [];
     }

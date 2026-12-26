@@ -1,8 +1,17 @@
 // ── claude-code 适配器 ─────────────────────────────────────
 // 把 claude CLI 的 --output-format stream-json NDJSON 归一化为 AgentEvent。
-// 解析形态参考既有 parseClaudeLine 实现(proven 对接真实 claude-code)。
+// 支持双模式:
+// - 缺省/full-auto: 保持既有单向非交互 --dangerously-skip-permissions;
+// - plan/safe/auto-edit: 双向 stream-json + --permission-prompt-tool stdio,
+//   将 can_use_tool 控制请求桥接给上层审批回调。
 
-import type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec, CliEvent } from "./types.js";
+import type {
+  CliAgentAdapter,
+  CliControlContext,
+  CliEvent,
+  CliSpawnContext,
+  CliSpawnSpec,
+} from "./types.js";
 import { sanitizeCliEnv } from "./env.js";
 
 /** 安全转为非负整数,无效值归零。 */
@@ -19,18 +28,46 @@ function toolResultText(content: unknown): string {
   return String(content ?? "");
 }
 
+function claudePermissionMode(mode: CliSpawnContext["approvalMode"]): string {
+  switch (mode) {
+    case "plan":
+      return "plan";
+    case "auto-edit":
+      return "acceptEdits";
+    default:
+      return "default";
+  }
+}
+
 export const claudeCodeAdapter = {
   id: "claude-code",
   supportsResume: true,
 
   buildSpawn(userMessage: string, ctx: CliSpawnContext): CliSpawnSpec {
-    const args = [
-      "-p", userMessage,
-      "--output-format", "stream-json",
-      "--verbose",
-      "--include-partial-messages",
-      "--dangerously-skip-permissions",
-    ];
+    const interactive = !!ctx.approvalMode && ctx.approvalMode !== "full-auto";
+    const args = interactive
+      ? [
+          "--print",
+          "--output-format",
+          "stream-json",
+          "--input-format",
+          "stream-json",
+          "--verbose",
+          "--include-partial-messages",
+          "--permission-prompt-tool",
+          "stdio",
+          "--permission-mode",
+          claudePermissionMode(ctx.approvalMode),
+        ]
+      : [
+          "-p",
+          userMessage,
+          "--output-format",
+          "stream-json",
+          "--verbose",
+          "--include-partial-messages",
+          "--dangerously-skip-permissions",
+        ];
     if (ctx.customPrompt?.trim()) {
       args.push(
         "--append-system-prompt",
@@ -63,10 +100,106 @@ export const claudeCodeAdapter = {
       args,
       env,
       cwd: ctx.workspace,
+      ...(interactive
+        ? {
+            keepStdinOpen: true,
+            initialStdinLines: [
+              JSON.stringify({
+                type: "user",
+                message: { role: "user", content: userMessage },
+              }),
+            ],
+          }
+        : {}),
     };
   },
 
   parseLine(line: string): CliEvent[] {
+    const parser = createClaudeParser();
+    return parser(line);
+  },
+
+  createParser(): (line: string) => CliEvent[] {
+    return createClaudeParser();
+  },
+
+  handleControlLine(line: string, controlCtx: CliControlContext): boolean {
+    const trimmed = line.trim();
+    if (!trimmed) return false;
+    let msg: any;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    if (!msg || typeof msg !== "object") return false;
+
+    if (msg.type === "control_request" && msg.request?.subtype === "can_use_tool") {
+      const requestId = String(msg.request_id ?? "");
+      const toolName = String(msg.request.tool_name ?? "unknown");
+      const input =
+        msg.request.input && typeof msg.request.input === "object"
+          ? (msg.request.input as Record<string, unknown>)
+          : {};
+      controlCtx.pauseIdleTimer();
+      const approvePromise = controlCtx.onApproval
+        ? controlCtx.onApproval({ requestId, toolName, args: input })
+        : Promise.resolve({ allow: false, reason: "No approval handler configured" });
+      void approvePromise
+        .catch((err) => ({
+          allow: false,
+          reason: err instanceof Error ? err.message : String(err),
+        }))
+        .then((decision) => {
+          const responseBody = decision.allow
+            ? { behavior: "allow", updatedInput: input }
+            : { behavior: "deny", message: decision.reason || "Denied by user" };
+          controlCtx.writeStdin(
+            JSON.stringify({
+              type: "control_response",
+              response: {
+                subtype: "success",
+                request_id: requestId,
+                response: responseBody,
+              },
+            })
+          );
+        })
+        .finally(() => {
+          controlCtx.resumeIdleTimer();
+        });
+      return true;
+    }
+
+    if (msg.type === "result") {
+      controlCtx.endStdin();
+      return false; // Let parseLine emit usage/error
+    }
+
+    return false;
+  },
+
+  extractSessionId(line: string): string | undefined {
+    const t = line.trim();
+    if (!t) return undefined;
+    try {
+      const m = JSON.parse(t);
+      if (m?.type === "system" && m?.subtype === "init" && typeof m.session_id === "string") {
+        return m.session_id;
+      }
+    } catch {
+      /* 非 JSON 行 */
+    }
+    return undefined;
+  },
+} satisfies CliAgentAdapter;
+
+function createClaudeParser(): (line: string) => CliEvent[] {
+  let streamedTextInTurn = false;
+  let streamedThinkingInTurn = false;
+  const pendingFileEdits = new Map<string, { path: string; changeType: "created" | "modified" }>();
+
+  return (line: string): CliEvent[] => {
     const trimmed = line.trim();
     if (!trimmed) return [];
     let msg: any;
@@ -79,23 +212,54 @@ export const claudeCodeAdapter = {
 
     const events: CliEvent[] = [];
     switch (msg?.type) {
+      case "stream_event": {
+        const inner = msg.event;
+        if (inner?.type === "content_block_delta" && inner.delta && typeof inner.delta === "object") {
+          if (inner.delta.type === "text_delta" && typeof inner.delta.text === "string" && inner.delta.text.length > 0) {
+            streamedTextInTurn = true;
+            events.push({ type: "text-delta", text: inner.delta.text });
+          } else if (
+            inner.delta.type === "thinking_delta" &&
+            typeof inner.delta.thinking === "string" &&
+            inner.delta.thinking.length > 0
+          ) {
+            streamedThinkingInTurn = true;
+            events.push({ type: "reasoning-delta", text: inner.delta.thinking });
+          }
+        }
+        break;
+      }
       case "assistant": {
         const content = msg.message?.content;
         if (!Array.isArray(content)) break;
         for (const block of content) {
           if (block?.type === "text" && typeof block.text === "string") {
-            events.push({ type: "text-delta", text: block.text });
+            if (!streamedTextInTurn) {
+              events.push({ type: "text-delta", text: block.text });
+            }
           } else if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking.length > 0) {
-            events.push({ type: "reasoning-delta", text: block.thinking });
+            if (!streamedThinkingInTurn) {
+              events.push({ type: "reasoning-delta", text: block.thinking });
+            }
           } else if (block?.type === "tool_use") {
-            events.push({
-              type: "tool-call",
-              callId: typeof block.id === "string" ? block.id : "",
-              name: typeof block.name === "string" ? block.name : "",
-              args: block.input && typeof block.input === "object" ? block.input : {},
-            });
+            const callId = typeof block.id === "string" ? block.id : "";
+            const name = typeof block.name === "string" ? block.name : "";
+            const args = block.input && typeof block.input === "object" ? block.input : {};
+            if (
+              callId &&
+              (name === "Write" || name === "Edit" || name === "MultiEdit") &&
+              typeof (args as Record<string, unknown>).file_path === "string"
+            ) {
+              pendingFileEdits.set(callId, {
+                path: String((args as Record<string, unknown>).file_path),
+                changeType: name === "Write" ? "created" : "modified",
+              });
+            }
+            events.push({ type: "tool-call", callId, name, args });
           }
         }
+        streamedTextInTurn = false;
+        streamedThinkingInTurn = false;
         break;
       }
       case "user": {
@@ -103,12 +267,25 @@ export const claudeCodeAdapter = {
         if (!Array.isArray(content)) break;
         for (const block of content) {
           if (block?.type === "tool_result") {
+            const callId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
+            const isError = block.is_error === true;
             events.push({
               type: "tool-result",
-              callId: typeof block.tool_use_id === "string" ? block.tool_use_id : "",
+              callId,
               result: toolResultText(block.content),
-              isError: block.is_error === true,
+              isError,
             });
+            const edit = pendingFileEdits.get(callId);
+            if (edit) {
+              pendingFileEdits.delete(callId);
+              if (!isError) {
+                events.push({
+                  type: "file-changed",
+                  path: edit.path,
+                  changeType: edit.changeType,
+                });
+              }
+            }
           }
         }
         break;
@@ -128,22 +305,7 @@ export const claudeCodeAdapter = {
         }
         break;
       }
-      // "system" / "stream_event" / 其它 → 无业务事件
     }
     return events;
-  },
-
-  extractSessionId(line: string): string | undefined {
-    const t = line.trim();
-    if (!t) return undefined;
-    try {
-      const m = JSON.parse(t);
-      if (m?.type === "system" && m?.subtype === "init" && typeof m.session_id === "string") {
-        return m.session_id;
-      }
-    } catch {
-      /* 非 JSON 行 */
-    }
-    return undefined;
-  },
-} satisfies CliAgentAdapter;
+  };
+}

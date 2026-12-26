@@ -15,7 +15,14 @@ import {
 } from "@pocket-code/cli-agent";
 import { saveSessionCliSessions } from "../db.js";
 
-export { cliAdapters, claudeCodeAdapter, codexAdapter, geminiAdapter } from "@pocket-code/cli-agent";
+export {
+  cliAdapters,
+  claudeCodeAdapter,
+  codexAdapter,
+  geminiAdapter,
+  discoverLocalCliSessions,
+  type LocalCliSessionInfo,
+} from "@pocket-code/cli-agent";
 export type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec } from "@pocket-code/cli-agent";
 
 /** 恒等映射:CliEvent 各变体与 wire AgentEventType 对应变体字段逐字相同;
@@ -56,13 +63,28 @@ export async function runCliSession(
   const effectiveMessage = adapter.supportsResume ? userMessage : injectHistory(session, userMessage);
   const resumeSessionId = adapter.supportsResume ? session.cliSessions?.[adapter.id] : undefined;
   console.log(`[CLI] ${adapter.id}: workspace=${session.workspace}, resume=${resumeSessionId ?? "none"}, msg="${userMessage.slice(0, 80)}"`);
+  const approvalMode = session.approvalCoordinator?.getMode();
+  const onApproval = session.approvalCoordinator
+    ? (req: { toolName: string; args: Record<string, unknown>; summary?: string }) =>
+        session.approvalCoordinator!.requestApproval(
+          { toolName: req.toolName, args: req.args, summary: req.summary },
+          onEvent,
+          signal
+        )
+    : undefined;
   const { fullText, cliSessionId } = await runCliAgent(
     adapter,
     effectiveMessage,
-    { workspace: session.workspace, customPrompt: session.customPrompt, resumeSessionId },
+    {
+      workspace: session.workspace,
+      customPrompt: session.customPrompt,
+      resumeSessionId,
+      ...(approvalMode ? { approvalMode } : {}),
+    },
     (e) => onEvent(toAgentEvent(e)),
     signal,
-    spawnFn
+    spawnFn,
+    onApproval
   );
   if (cliSessionId) {
     session.cliSessions = { ...(session.cliSessions ?? {}), [adapter.id]: cliSessionId };

@@ -1,4 +1,10 @@
 import initSqlJs, { type Database as SqlJsDatabase } from "sql.js";
+import {
+  openNativeSqliteWal,
+  shouldUseNativeSqlite,
+  wrapSqlJsDatabase,
+  type SqlDbAdapter,
+} from "./sqliteDriver.js";
 import { join, resolve, dirname } from "path";
 import { homedir } from "os";
 import { mkdirSync, readFileSync, existsSync } from "fs";
@@ -33,45 +39,31 @@ const DB_BACKUP_PATH = `${DB_PATH}.backup`;
 // Ensure directory exists
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
-let db: SqlJsDatabase;
+let db: SqlDbAdapter;
 let primaryDatabaseFileIsValid = false;
+
+export function getDbDriver(): "node-sqlite" | "sqljs" | null {
+  return db ? db.driver : null;
+}
 
 /** Initialise the database. Must be called (and awaited) once before using
  *  any of the other exported functions. */
 export async function initDb(): Promise<void> {
-  const SQL = await initSqlJs();
-  const openVerifiedDatabase = (data: Uint8Array): SqlJsDatabase => {
-    const candidate = new SQL.Database(data);
+  if (shouldUseNativeSqlite()) {
     try {
-      // sql.js defers malformed-file errors until the first statement.
-      candidate.exec("PRAGMA schema_version");
-      return candidate;
-    } catch (error) {
-      candidate.close();
-      throw error;
-    }
-  };
-
-  if (existsSync(DB_PATH)) {
-    try {
-      db = openVerifiedDatabase(readFileSync(DB_PATH));
+      db = await openNativeSqliteWal(DB_PATH);
       primaryDatabaseFileIsValid = true;
-    } catch (primaryError) {
-      if (!existsSync(DB_BACKUP_PATH)) throw primaryError;
-      try {
-        db = openVerifiedDatabase(readFileSync(DB_BACKUP_PATH));
-        primaryDatabaseFileIsValid = false;
-      } catch (backupError) {
-        throw new AggregateError(
-          [primaryError, backupError],
-          "Primary and backup Pocket Code databases are both unreadable",
-          { cause: backupError }
-        );
-      }
+      console.log(`[DB] Using native node:sqlite (WAL mode) at ${DB_PATH}`);
+    } catch (err) {
+      console.warn(
+        `[DB] Native node:sqlite unavailable, falling back to sql.js: ${(err as Error).message}`
+      );
+      const SQL = await initSqlJs();
+      db = openSqlJsWithRecovery(SQL);
     }
   } else {
-    db = new SQL.Database();
-    primaryDatabaseFileIsValid = false;
+    const SQL = await initSqlJs();
+    db = openSqlJsWithRecovery(SQL);
   }
 
   // WAL is not supported by sql.js (in-memory), but we persist manually
@@ -215,9 +207,49 @@ export async function initDb(): Promise<void> {
   persist();
 }
 
-/** Flush current database state to disk */
+/** Open sql.js with primary/backup verification and wrap as SqlDbAdapter. */
+function openSqlJsWithRecovery(SQL: Awaited<ReturnType<typeof initSqlJs>>): SqlDbAdapter {
+  const openVerifiedDatabase = (data: Uint8Array): SqlJsDatabase => {
+    const candidate = new SQL.Database(data);
+    try {
+      // sql.js defers malformed-file errors until the first statement.
+      candidate.exec("PRAGMA schema_version");
+      return candidate;
+    } catch (error) {
+      candidate.close();
+      throw error;
+    }
+  };
+
+  if (existsSync(DB_PATH)) {
+    try {
+      const opened = openVerifiedDatabase(readFileSync(DB_PATH));
+      primaryDatabaseFileIsValid = true;
+      return wrapSqlJsDatabase(opened);
+    } catch (primaryError) {
+      if (!existsSync(DB_BACKUP_PATH)) throw primaryError;
+      try {
+        const recovered = openVerifiedDatabase(readFileSync(DB_BACKUP_PATH));
+        primaryDatabaseFileIsValid = false;
+        return wrapSqlJsDatabase(recovered);
+      } catch (backupError) {
+        throw new AggregateError(
+          [primaryError, backupError],
+          "Primary and backup Pocket Code databases are both unreadable",
+          { cause: backupError }
+        );
+      }
+    }
+  }
+
+  primaryDatabaseFileIsValid = false;
+  return wrapSqlJsDatabase(new SQL.Database());
+}
+
+/** Flush current database state to disk (no-op for native WAL mode). */
 function persist(): void {
-  const data = db.export();
+  if (!db.exportBytes) return;
+  const data = db.exportBytes();
   if (primaryDatabaseFileIsValid && existsSync(DB_PATH)) {
     atomicWriteFileSync(DB_BACKUP_PATH, readFileSync(DB_PATH));
   }
