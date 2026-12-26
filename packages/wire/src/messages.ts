@@ -3,6 +3,7 @@
 // Extends the original pocket-code wsSchemas with relay envelope types.
 
 import { z } from "zod";
+import { ApprovalDecision, ApprovalPolicyMode } from "./agentEvent.js";
 
 // ── Helpers ────────────────────────────────────────────
 
@@ -38,6 +39,8 @@ export const InitMessage = z.object({
   projectName: optStr(256),
   /** Credential profile metadata only. Secrets use the explicit encrypted credential RPC. */
   gitCredentialProfileId: optStr(128),
+  /** Optional approval policy mode requested on session init. */
+  approvalMode: ApprovalPolicyMode.optional(),
   model: optStr(64),
   customPrompt: optStr(10000),
   // P14:重连补发协商——客户端已应用的最后事件 seq 与其所属 epoch(spec §5.2)
@@ -302,6 +305,20 @@ export const GitWorkspaceOperationMessage = z.object({
   _reqId: z.string().min(1).max(128),
 });
 
+export const ApprovalResponseMessage = z.object({
+  type: z.literal("approval-response"),
+  requestId: z.string().min(1).max(128),
+  decision: ApprovalDecision,
+  reason: optStr(1000),
+  _reqId: optStr(128),
+});
+
+export const SetApprovalPolicyMessage = z.object({
+  type: z.literal("set-approval-policy"),
+  mode: ApprovalPolicyMode,
+  _reqId: optStr(128),
+});
+
 /** Discriminated union of all valid business messages */
 export const WsMessage = z.discriminatedUnion("type", [
   RegisterMessage,
@@ -317,6 +334,8 @@ export const WsMessage = z.discriminatedUnion("type", [
   AbortMessage,
   GoalCreateMessage,
   GoalControlMessage,
+  ApprovalResponseMessage,
+  SetApprovalPolicyMessage,
   SyncPullMessage,
   SyncFileMessage,
   ReleaseWorkspaceWriterMessage,
@@ -331,6 +350,8 @@ export const WsMessage = z.discriminatedUnion("type", [
 ]);
 
 export type WsMessageType = z.infer<typeof WsMessage>;
+export type ApprovalResponseMessageType = z.infer<typeof ApprovalResponseMessage>;
+export type SetApprovalPolicyMessageType = z.infer<typeof SetApprovalPolicyMessage>;
 export type GitCredentialProviderType = z.infer<typeof GitCredentialProvider>;
 export type GitCredentialAuthKindType = z.infer<typeof GitCredentialAuthKind>;
 export type GitCredentialProfileType = z.infer<typeof GitCredentialProfile>;

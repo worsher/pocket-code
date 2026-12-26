@@ -13,3 +13,4 @@ export type { MediaProjection } from "./mediaProjection.js";
 export { estimateTokens } from "./tokens.js";
 export { compactHistory, COMPACT_PREFIX } from "./compaction.js";
 export type { CompactOptions, CompactOutcome } from "./compaction.js";
+export * from "./approval.js";

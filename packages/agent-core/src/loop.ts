@@ -3,6 +3,11 @@
 import { buildToolRegistry } from "./tools/registry.js";
 import { retryBackoffDelays, abortableSleep } from "./retry.js";
 import { projectMedia, type MediaProjection } from "./mediaProjection.js";
+import {
+  classifyToolRisk,
+  summarizeToolCall,
+  type ToolApprovalCallback,
+} from "./approval.js";
 import type {
   AgentEventType,
   CoreMessage,
@@ -31,6 +36,8 @@ export interface RunAgentOptions {
   retryBaseMs?: number;
   /** 调用方注入的运行时工具(如 goal turn 的 updateGoalStatus,P16)。 */
   extraTools?: import("./tools/registry.js").ToolDef[];
+  /** Optional high-risk tool approval callback invoked before each tool executes. */
+  confirmToolCall?: ToolApprovalCallback;
 }
 
 const FILE_CHANGE_TOOLS = new Set(["writeFile", "editFile"]);
@@ -188,7 +195,29 @@ export async function runAgentLoop(
       if (signal?.aborted) break;
 
       onEvent({ type: "tool-call", callId: call.id, name: call.name, args: call.args });
-      const result = await registry.run(call.name, call.args);
+      let result: unknown;
+      if (opts.confirmToolCall) {
+        const riskLevel = classifyToolRisk(call.name, call.args);
+        const summary = summarizeToolCall(call.name, call.args);
+        const outcome = await opts.confirmToolCall({
+          callId: call.id,
+          toolName: call.name,
+          args: call.args,
+          riskLevel,
+          summary,
+        });
+        if (!outcome.allow) {
+          result = {
+            success: false,
+            denied: true,
+            error: outcome.reason || "Tool execution denied by approval policy",
+          };
+        } else {
+          result = await registry.run(call.name, call.args);
+        }
+      } else {
+        result = await registry.run(call.name, call.args);
+      }
 
       if (FILE_CHANGE_TOOLS.has(call.name)) {
         const r = result as { success?: boolean; path?: string; isNew?: boolean } | undefined;

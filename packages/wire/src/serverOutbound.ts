@@ -4,7 +4,7 @@
 // 消费者:server 构造处 satisfies 类型约束 + App 的 import type。
 
 import { z } from "zod";
-import { AgentEvent } from "./agentEvent.js";
+import { AgentEvent, ApprovalPolicyMode } from "./agentEvent.js";
 import {
   WorkspaceImportSource,
   WorkspaceProjectCatalogEntry,
@@ -34,6 +34,8 @@ export const SessionMsg = z.object({
   backlogPending: z.literal(true).optional(),
   /** Ordinary message streams from this server always carry a stable turnId. */
   turnCorrelationVersion: z.literal(1).optional(),
+  /** Active high-risk tool approval policy for this session. */
+  approvalMode: ApprovalPolicyMode.optional(),
 });
 
 /** Sent after reconnect backlog delivery so clients can safely start new turns. */
@@ -221,6 +223,19 @@ export const GitOperationResultMsg = z.object({
   error: GitRpcError.optional(),
 });
 
+export const ApprovalPolicyUpdatedMsg = z.object({
+  type: z.literal("approval-policy-updated"),
+  mode: ApprovalPolicyMode,
+  _reqId: z.string().optional(),
+});
+
+export const ApprovalAckMsg = z.object({
+  type: z.literal("approval-ack"),
+  requestId: z.string(),
+  accepted: z.boolean(),
+  _reqId: z.string().optional(),
+});
+
 export const ServerErrorMsg = z.object({
   type: z.literal("error"),
   error: z.string(),
@@ -247,6 +262,8 @@ export const ServerOutbound = z.union([
   WorkspaceLegacyCleanedMsg,
   GitCredentialResultMsg,
   GitOperationResultMsg,
+  ApprovalPolicyUpdatedMsg,
+  ApprovalAckMsg,
   ServerErrorMsg,
   ResyncRequiredMsg,
 ]);

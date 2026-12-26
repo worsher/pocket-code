@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   applyAgentEvent,
+  applyApprovalEvent,
   phaseFor,
   truncateCoreHistory,
   storedToCoreMessages,
@@ -389,5 +390,38 @@ describe("phaseFor", () => {
     expect(phaseFor({ type: "done" })).toBe("idle");
     expect(phaseFor({ type: "error", message: "e" })).toBe("idle");
     expect(phaseFor({ type: "usage", inputTokens: 0, outputTokens: 0 })).toBeNull();
+  });
+});
+
+describe("applyApprovalEvent", () => {
+  it("upserts idempotently on replay, removes on resolve, and clears on turn-replay-reset", () => {
+    const req = {
+      type: "approval-request" as const,
+      requestId: "apr_1",
+      toolName: "runCommand",
+      args: { command: "ls" },
+      riskLevel: "exec" as const,
+      summary: "Run command: ls",
+      timeoutMs: 30000,
+      turnId: "t1",
+    };
+    const s1 = applyApprovalEvent([], req, 100);
+    expect(s1).toHaveLength(1);
+    const s2 = applyApprovalEvent(s1, req, 200);
+    expect(s2).toHaveLength(1);
+    expect(s2[0].receivedAt).toBe(200);
+
+    const unchanged = applyApprovalEvent(s2, { type: "text-delta", text: "hi" });
+    expect(unchanged).toBe(s2);
+
+    const s3 = applyApprovalEvent(s2, { type: "turn-replay-reset", turnId: "t1" });
+    expect(s3).toEqual([]);
+
+    const s4 = applyApprovalEvent(s2, {
+      type: "approval-resolved",
+      requestId: "apr_1",
+      decision: "allow-once",
+    });
+    expect(s4).toEqual([]);
   });
 });

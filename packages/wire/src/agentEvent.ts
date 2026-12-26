@@ -176,6 +176,34 @@ export const TurnReplayResetEvent = z.object({
   seq: z.number().int().positive().optional(),
 });
 
+export const ApprovalPolicyMode = z.enum(["plan", "safe", "auto-edit", "full-auto"]);
+export type ApprovalPolicyModeType = z.infer<typeof ApprovalPolicyMode>;
+
+export const ApprovalDecision = z.enum(["allow-once", "allow-session", "deny"]);
+export type ApprovalDecisionType = z.infer<typeof ApprovalDecision>;
+
+export const ApprovalRiskLevel = z.enum(["read", "write", "exec", "git-remote", "external"]);
+export type ApprovalRiskLevelType = z.infer<typeof ApprovalRiskLevel>;
+
+export const ApprovalRequestEvent = z.object({
+  type: z.literal("approval-request"),
+  requestId: z.string().min(1).max(128),
+  toolName: z.string().min(1).max(128),
+  args: z.record(z.unknown()),
+  riskLevel: ApprovalRiskLevel,
+  summary: z.string().max(1000),
+  timeoutMs: z.number().int().positive(),
+  ...eventMetaFields,
+});
+
+export const ApprovalResolvedEvent = z.object({
+  type: z.literal("approval-resolved"),
+  requestId: z.string().min(1).max(128),
+  decision: ApprovalDecision,
+  reason: z.string().max(1000).optional(),
+  ...eventMetaFields,
+});
+
 /** 判别联合：App 渲染层只消费此契约 */
 export const AgentEvent = z.discriminatedUnion("type", [
   TextDeltaEvent,
@@ -192,6 +220,8 @@ export const AgentEvent = z.discriminatedUnion("type", [
   MediaDegradedEvent,
   HistoryCompactedEvent,
   GoalUpdatedEvent,
+  ApprovalRequestEvent,
+  ApprovalResolvedEvent,
   UsageEvent,
   DoneEvent,
   ErrorEvent,

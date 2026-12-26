@@ -103,6 +103,12 @@ export async function initDb(): Promise<void> {
   } catch {
     // Column already exists — safe to ignore
   }
+  // Stage 2: CLI delegate session IDs per adapter (JSON; NULL = none)
+  try {
+    db.run(`ALTER TABLE sessions ADD COLUMN cli_sessions_json TEXT`);
+  } catch {
+    // Column already exists — safe to ignore
+  }
   db.run(`CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);`);
 
   // Durable idempotency journal for client-generated chat turn IDs. A row is
@@ -230,6 +236,8 @@ export interface SessionRecord {
   modelKey: string;
   /** P16:goal 状态 JSON(null = 无目标)。 */
   goalJson: string | null;
+  /** Persisted CLI resume session IDs keyed by adapter id. */
+  cliSessions?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
 }
@@ -474,6 +482,17 @@ export function getSession(sessionId: string): SessionRecord | null {
   }
   const row = stmt.getAsObject();
   stmt.free();
+  let cliSessions: Record<string, string> | undefined;
+  if (typeof row.cli_sessions_json === "string" && row.cli_sessions_json) {
+    try {
+      const parsed = JSON.parse(row.cli_sessions_json);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        cliSessions = parsed as Record<string, string>;
+      }
+    } catch {
+      cliSessions = undefined;
+    }
+  }
   return {
     sessionId: row.session_id as string,
     userId: row.user_id as string,
@@ -482,9 +501,24 @@ export function getSession(sessionId: string): SessionRecord | null {
     messages: JSON.parse(row.messages as string),
     modelKey: row.model_key as string,
     goalJson: (row.goal_json as string) || null,
+    ...(cliSessions ? { cliSessions } : {}),
     createdAt: row.created_at as number,
     updatedAt: row.updated_at as number,
   };
+}
+
+/** Persist CLI adapter session IDs for native --resume across daemon restarts. */
+export function saveSessionCliSessions(
+  sessionId: string,
+  cliSessions: Record<string, string>
+): void {
+  const now = Date.now();
+  db.run("UPDATE sessions SET cli_sessions_json = ?, updated_at = ? WHERE session_id = ?", [
+    JSON.stringify(cliSessions),
+    now,
+    sessionId,
+  ]);
+  persist();
 }
 
 /**

@@ -1210,4 +1210,38 @@ describe("ServerConnection", () => {
     expect(vi.getTimerCount()).toBe(0);
     warnSpy.mockRestore();
   });
+
+  it("sends approval-response / set-approval-policy and propagates approvalMode", async () => {
+    vi.useFakeTimers();
+    const onApprovalMode = vi.fn();
+    const conn = new ServerConnection(makeConfig(), makeHandlers({ onApprovalMode }));
+    conn.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.receive({
+      type: "session",
+      sessionId: "s-apr",
+      projectId: "",
+      workspace: "/w",
+      approvalMode: "safe",
+    });
+    expect(onApprovalMode).toHaveBeenCalledWith("safe");
+
+    const pAck = conn.sendApprovalResponse("apr_1", "allow-once");
+    const reqAck = JSON.parse(ws.sent.at(-1)!);
+    expect(reqAck).toMatchObject({
+      type: "approval-response",
+      requestId: "apr_1",
+      decision: "allow-once",
+    });
+    ws.receive({ type: "approval-ack", requestId: "apr_1", accepted: true, _reqId: reqAck._reqId });
+    await expect(pAck).resolves.toMatchObject({ accepted: true });
+
+    const pMode = conn.setApprovalPolicy("auto-edit");
+    const reqMode = JSON.parse(ws.sent.at(-1)!);
+    expect(reqMode).toMatchObject({ type: "set-approval-policy", mode: "auto-edit" });
+    ws.receive({ type: "approval-policy-updated", mode: "auto-edit", _reqId: reqMode._reqId });
+    await expect(pMode).resolves.toMatchObject({ mode: "auto-edit" });
+    expect(onApprovalMode).toHaveBeenLastCalledWith("auto-edit");
+  });
 });

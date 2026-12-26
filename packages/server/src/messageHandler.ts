@@ -3,6 +3,7 @@
 // Used by both the direct WebSocket server (index.ts) and the relay daemon.
 
 import { createSession, runAgent, type AgentSession } from "./agent.js";
+import { ApprovalCoordinator, defaultApprovalMode } from "./approvalCoordinator.js";
 import { getServerV2Root, getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
 import { buildToolRegistry } from "@pocket-code/agent-core";
 import { createNodeBackend } from "./nodeBackend.js";
@@ -257,6 +258,13 @@ export function createMessageHandler(
     return workspaceScope ? { ...event, workspaceScope } : event;
   };
 
+  const getApprovalCoordinator = (value: AgentSession): ApprovalCoordinator => {
+    if (!value.approvalCoordinator) {
+      value.approvalCoordinator = new ApprovalCoordinator(defaultApprovalMode());
+    }
+    return value.approvalCoordinator;
+  };
+
   const hasCurrentWriterGeneration = (value: AgentSession): boolean => {
     const handle = value.workspaceHandle;
     if (!handle) return true;
@@ -493,6 +501,9 @@ export function createMessageHandler(
                         : {}),
                     }))
                   : undefined;
+              if (msg.approvalMode) {
+                getApprovalCoordinator(session).setMode(msg.approvalMode);
+              }
               send({
                 type: "session",
                 ...(workspaceFlags.protocolV2 && msg.workspaceProtocolVersion === 2
@@ -509,6 +520,7 @@ export function createMessageHandler(
                 currentSeq: stream.seq,
                 backlogPending: true,
                 turnCorrelationVersion: 1,
+                approvalMode: getApprovalCoordinator(session).getMode(),
               } satisfies ServerOutboundType);
               let activeGoalSettledInBacklog = false;
               if (msg.lastSeq !== undefined) {
@@ -1876,8 +1888,47 @@ export function createMessageHandler(
             break;
           }
 
+          case "set-approval-policy": {
+            if (!session) {
+              send({ type: "error", error: "No session. Send init first." });
+              return;
+            }
+            getApprovalCoordinator(session).setMode(msg.mode);
+            send({
+              type: "approval-policy-updated",
+              mode: msg.mode,
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
+            break;
+          }
+
+          case "approval-response": {
+            if (!session) {
+              send({ type: "error", error: "No session. Send init first." });
+              return;
+            }
+            const aprStream = stream ?? getSessionStream(session.sessionId);
+            const accepted = getApprovalCoordinator(session).resolveApproval(
+              msg.requestId,
+              msg.decision,
+              msg.reason,
+              (ev) => aprStream.publish(ev)
+            );
+            send({
+              type: "approval-ack",
+              requestId: msg.requestId,
+              accepted,
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
+            break;
+          }
+
           case "abort": {
             // session 级 abort:断线前启动的 turn 也能被重连后的新连接停止(D-P14-3)
+            session?.approvalCoordinator?.cancelAll(
+              "Turn aborted",
+              session ? (ev) => (stream ?? getSessionStream(session!.sessionId)).publish(ev) : undefined
+            );
             if (session?.currentAbort) {
               session.currentAbort.abort();
             }

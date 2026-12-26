@@ -22,6 +22,7 @@ import {
 import { createNodeModelClient } from "./nodeModelClient.js";
 import { createNodeBackend } from "./nodeBackend.js";
 import { isUuid, type WorkspaceHandle } from "@pocket-code/workspace-core";
+import { ApprovalCoordinator, defaultApprovalMode } from "./approvalCoordinator.js";
 
 export type ModelProvider =
   | "anthropic"
@@ -152,6 +153,8 @@ export interface AgentSession {
   gitCredentialProfileId?: string;
   /** CLI 委托续接会话 id,按 adapter.id 分槽。 */
   cliSessions?: Record<string, string>;
+  /** Unified 4-tier high-risk tool approval coordinator for this session. */
+  approvalCoordinator?: ApprovalCoordinator;
   /** 进行中 turn 的中止控制(session 级:断线重连后任何连接均可 abort,P14 D-P14-3)。 */
   currentAbort?: AbortController;
   /** Identifies which lane activity owns currentAbort so goal controls cannot abort a normal turn. */
@@ -205,6 +208,8 @@ export async function createSession(
       workspaceHandle,
       messages: saved.messages,
       modelKey: saved.modelKey,
+      ...(saved.cliSessions ? { cliSessions: saved.cliSessions } : {}),
+      approvalCoordinator: new ApprovalCoordinator(defaultApprovalMode()),
       lastActivity: Date.now(),
     };
     // P16 C16-6:恢复 goal;active → paused 降级(旧进程的 turn 必已死,
@@ -234,6 +239,7 @@ export async function createSession(
     workspaceHandle,
     messages: [],
     modelKey: "deepseek-v4-flash",
+    approvalCoordinator: new ApprovalCoordinator(defaultApprovalMode()),
     lastActivity: Date.now(),
   };
 }
@@ -360,6 +366,9 @@ export async function runAgent(
       onEvent,
       signal,
       maxSteps: AGENT_MAX_STEPS,
+      confirmToolCall: session.approvalCoordinator
+        ? (req) => session.approvalCoordinator!.requestApproval(req, onEvent, signal)
+        : undefined,
     });
 
     // loop 返回的 messages 已含本轮 user 消息(error 时含部分进度,spec D1);

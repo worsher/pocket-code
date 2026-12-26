@@ -1,7 +1,8 @@
 export type { StreamingPhase, StoredImageAttachment, StoredMessage } from "./types";
-export type { Message, ToolCall, ImageAttachment } from "./chatReducer";
+export type { Message, ToolCall, ImageAttachment, PendingApproval } from "./chatReducer";
 export {
   applyAgentEvent,
+  applyApprovalEvent,
   phaseFor,
   truncateCoreHistory,
   storedToCoreMessages,

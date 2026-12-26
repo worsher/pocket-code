@@ -20,6 +20,56 @@ export interface ToolCall {
   result?: unknown;
 }
 
+export interface PendingApproval {
+  requestId: string;
+  toolName: string;
+  args: Record<string, unknown>;
+  riskLevel: "read" | "write" | "exec" | "git-remote" | "external";
+  summary: string;
+  timeoutMs: number;
+  turnId?: string;
+  receivedAt: number;
+}
+
+/** Pure reducer tracking pending tool approvals (idempotent on reconnect replay). */
+export function applyApprovalEvent(
+  pending: PendingApproval[],
+  ev: AgentEventType,
+  now = Date.now()
+): PendingApproval[] {
+  switch (ev.type) {
+    case "approval-request": {
+      const nextItem: PendingApproval = {
+        requestId: ev.requestId,
+        toolName: ev.toolName,
+        args: ev.args,
+        riskLevel: ev.riskLevel,
+        summary: ev.summary,
+        timeoutMs: ev.timeoutMs,
+        turnId: ev.turnId,
+        receivedAt: now,
+      };
+      const existingIdx = pending.findIndex((p) => p.requestId === ev.requestId);
+      if (existingIdx >= 0) {
+        const next = pending.slice();
+        next[existingIdx] = nextItem;
+        return next;
+      }
+      return [...pending, nextItem];
+    }
+    case "approval-resolved": {
+      const filtered = pending.filter((p) => p.requestId !== ev.requestId);
+      return filtered.length === pending.length ? pending : filtered;
+    }
+    case "turn-replay-reset": {
+      const filtered = pending.filter((p) => p.turnId !== ev.turnId);
+      return filtered.length === pending.length ? pending : filtered;
+    }
+    default:
+      return pending;
+  }
+}
+
 export interface Message {
   id: string;
   /** Correlates the user/assistant pair with streamed events for one turn. */

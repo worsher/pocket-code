@@ -18,6 +18,8 @@ import {
   type GitCredentialResultMsgType,
   type GitOperationResultMsgType,
   type GitWorkspaceOperationType,
+  type ApprovalDecisionType,
+  type ApprovalPolicyModeType,
 } from "@pocket-code/wire";
 
 export interface LinkedWorkspaceImportResponse {
@@ -140,6 +142,7 @@ export interface ConnectionHandlers {
   /** P14:server 指示全量重建(epoch 变化/缓冲覆盖不足/连续缺口)。宿主应走 loadSession。 */
   onResyncRequired?(reason: string): void;
   onWorkspaceEventDropped?(reason: "invalid-or-stale-scope"): void;
+  onApprovalMode?(mode: ApprovalPolicyModeType): void;
 }
 
 /** 归一化流式事件类型集合(据此路由到 onAgentEvent)。
@@ -500,6 +503,9 @@ export class ServerConnection {
         this.activeWorkspaceScope = workspaceScope;
         this.strictTurnCorrelation = data.turnCorrelationVersion === 1;
         this.sessionReady = data.backlogPending !== true;
+        if (typeof data.approvalMode === "string") {
+          this.handlers.onApprovalMode?.(data.approvalMode as ApprovalPolicyModeType);
+        }
         this.handlers.onSession(data.sessionId, workspaceScope, workspaceCatalog);
         if (this.sessionReady) this.handlers.onSessionReady?.(data.sessionId);
         return;
@@ -531,7 +537,12 @@ export class ServerConnection {
         data.type === "workspace-source-status" ||
         data.type === "workspace-legacy-cleaned" ||
         data.type === "git-credential-result" ||
-        data.type === "git-operation-result": {
+        data.type === "git-operation-result" ||
+        data.type === "approval-policy-updated" ||
+        data.type === "approval-ack": {
+        if (data.type === "approval-policy-updated" && typeof data.mode === "string") {
+          this.handlers.onApprovalMode?.(data.mode as ApprovalPolicyModeType);
+        }
         const resolver = data._reqId && this.resolvers.get(data._reqId);
         if (resolver) {
           clearTimeout(resolver.timer);
@@ -682,6 +693,38 @@ export class ServerConnection {
       reqId,
       30000,
       "Sync pull"
+    );
+  }
+
+  sendApprovalResponse(
+    requestId: string,
+    decision: ApprovalDecisionType,
+    reason?: string
+  ): Promise<{ type: "approval-ack"; requestId: string; accepted: boolean; _reqId?: string }> {
+    const reqId = `apr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      {
+        type: "approval-response",
+        requestId,
+        decision,
+        ...(reason ? { reason } : {}),
+        _reqId: reqId,
+      },
+      reqId,
+      10_000,
+      "Approval response"
+    );
+  }
+
+  setApprovalPolicy(
+    mode: ApprovalPolicyModeType
+  ): Promise<{ type: "approval-policy-updated"; mode: ApprovalPolicyModeType; _reqId?: string }> {
+    const reqId = `ap_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      { type: "set-approval-policy", mode, _reqId: reqId },
+      reqId,
+      10_000,
+      "Set approval policy"
     );
   }
 

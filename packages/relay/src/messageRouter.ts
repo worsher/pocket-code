@@ -68,6 +68,8 @@ const SINGLE_RESPONSE_BY_REQUEST = new Map<string, string>([
   ["git-credential-test", "git-credential-result"],
   ["git-credential-delete", "git-credential-result"],
   ["git-workspace-operation", "git-operation-result"],
+  ["set-approval-policy", "approval-policy-updated"],
+  ["approval-response", "approval-ack"],
 ]);
 
 function payloadRecord(payload: unknown): Record<string, unknown> {

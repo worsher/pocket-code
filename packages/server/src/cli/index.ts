@@ -13,6 +13,7 @@ import {
   type CliEvent,
   type SpawnFn,
 } from "@pocket-code/cli-agent";
+import { saveSessionCliSessions } from "../db.js";
 
 export { cliAdapters, claudeCodeAdapter, codexAdapter, geminiAdapter } from "@pocket-code/cli-agent";
 export type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec } from "@pocket-code/cli-agent";
@@ -65,6 +66,11 @@ export async function runCliSession(
   );
   if (cliSessionId) {
     session.cliSessions = { ...(session.cliSessions ?? {}), [adapter.id]: cliSessionId };
+    try {
+      saveSessionCliSessions(session.sessionId, session.cliSessions);
+    } catch {
+      // Safe no-op in isolated unit tests without an initialized DB.
+    }
   }
   session.messages.push({ role: "assistant", content: fullText || `(${adapter.id} completed)` });
 }
