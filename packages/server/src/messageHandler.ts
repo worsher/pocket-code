@@ -742,26 +742,33 @@ export function createMessageHandler(
                   sess.currentAbortOwner = undefined;
                 }
 
-                if (!claimToken || !requestHash) {
-                  return;
-                }
-                try {
-                  const completed = completeTurnJournal({
-                    sessionId: sess.sessionId,
-                    turnId,
-                    requestHash,
-                    claimToken,
-                    events: journalEvents,
-                  });
-                  if (!completed) throw new Error("Turn journal claim was lost before completion");
-                  if (terminalDone) sessStream.publish(terminalDone);
-                } catch (error: any) {
-                  publishTurn({
-                    type: "error",
-                    code: "turn-journal-commit-failed",
-                    message: error?.message ?? "Failed to commit the completed turn journal.",
-                  });
-                  publishTurn({ type: "done", stopReason: "error" });
+                if (claimToken && requestHash) {
+                  let commitError: string | null = null;
+                  try {
+                    const completed = completeTurnJournal({
+                      sessionId: sess.sessionId,
+                      turnId,
+                      requestHash,
+                      claimToken,
+                      events: journalEvents,
+                    });
+                    if (!completed) {
+                      commitError = "Turn journal claim was lost before completion";
+                    } else if (terminalDone) {
+                      sessStream.publish(terminalDone);
+                    }
+                  } catch (error: any) {
+                    commitError =
+                      error?.message ?? "Failed to commit the completed turn journal.";
+                  }
+                  if (commitError) {
+                    publishTurn({
+                      type: "error",
+                      code: "turn-journal-commit-failed",
+                      message: commitError,
+                    });
+                    publishTurn({ type: "done", stopReason: "error" });
+                  }
                 }
               }
             });

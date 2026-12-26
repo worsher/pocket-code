@@ -1038,8 +1038,7 @@ export function useAgent({
       const targetConnectionKey = getWorkspaceConnectionKey(settingsRef.current);
       const retainedReplica = getRetainedRemoteReplica();
       let hydrationFailed = false;
-      let hydration!: Promise<void>;
-      hydration = (async () => {
+      const hydration: Promise<void> = (async () => {
         if (
           !sessionIdRef.current &&
           targetProjectId &&
@@ -1305,7 +1304,6 @@ export function useAgent({
       setStreamNotice(null);
       setCompactionNotice(null);
 
-      let enqueued = false;
       try {
         await enqueueMessage(scope, content, {
           id: turnId,
@@ -1317,7 +1315,6 @@ export function useAgent({
           customPrompt: customPromptRef.current,
           rewindTo,
         });
-        enqueued = true;
       } catch {
         if (generation === replayGenerationRef.current) {
           commitMessages((current) => current.filter((message) => message.turnId !== turnId));
@@ -1336,9 +1333,7 @@ export function useAgent({
         // enqueueMessage is the durable acceptance boundary. Once it succeeds,
         // returning false would keep the input draft and let a retry create a
         // second turnId while the first FIFO record still executes later.
-        if (enqueued) {
-          console.warn("[ChatHistory] Accepted turn snapshot could not be saved:", error);
-        }
+        console.warn("[ChatHistory] Accepted turn snapshot could not be saved:", error);
       }
 
       if (generation !== replayGenerationRef.current) return true;

@@ -48,16 +48,16 @@ export async function resolveWorkspaceRealPath(
       // that unsafe case from an ordinary not-yet-created path component.
       try {
         await lstat(probe);
-        throw new Error("Workspace path contains an unresolved symbolic link");
+        throw new Error("Workspace path contains an unresolved symbolic link", { cause: error });
       } catch (lstatError) {
         if (errorCode(lstatError) !== "ENOENT") throw lstatError;
       }
 
       if (probe === lexicalRoot) {
-        throw new Error("Workspace root does not exist");
+        throw new Error("Workspace root does not exist", { cause: error });
       }
       const parent = dirname(probe);
-      if (parent === probe) throw new Error("Workspace path has no existing parent");
+      if (parent === probe) throw new Error("Workspace path has no existing parent", { cause: error });
       probe = parent;
     }
   }
