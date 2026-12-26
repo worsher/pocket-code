@@ -81,6 +81,7 @@ describe("compactHistory", () => {
   it("⑤ summary failure / empty summary → original history, no result (C15-4)", async () => {
     const history = mkHistory(6);
     const throwing: ModelClient = {
+      // eslint-disable-next-line require-yield
       async *streamStep(): AsyncIterable<ModelDelta> {
         throw new Error("provider down");
       },

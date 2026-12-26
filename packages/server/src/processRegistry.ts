@@ -4,6 +4,7 @@ import { spawn as realSpawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { killProcessTree } from "@pocket-code/cli-agent";
 import { isDockerEnabled } from "./docker.js";
+import { sanitizeHostExecEnv } from "./hostExecEnv.js";
 
 export interface ManagedProcess {
   processId: string;
@@ -46,7 +47,13 @@ export async function startManaged(
     const wArgs = opts?.containerCwd ? ["-w", opts.containerCwd] : [];
     child = spawnFn("docker", ["exec", "-d", ...wArgs, containerId, "sh", "-c", command], { stdio: "ignore" });
   } else {
-    child = spawnFn(command, [], { cwd: opts?.cwd, shell: true, detached: true, stdio: "ignore" });
+    child = spawnFn(command, [], {
+      cwd: opts?.cwd,
+      env: sanitizeHostExecEnv(process.env),
+      shell: true,
+      detached: true,
+      stdio: "ignore",
+    });
   }
   child.unref?.();
 

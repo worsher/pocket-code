@@ -207,6 +207,7 @@ describe("runAgentLoop", () => {
   it("streamStep throwing due to abort is aborted, not error; no error event", async () => {
     const ac = new AbortController();
     const client: ModelClient = {
+      // eslint-disable-next-line require-yield
       async *streamStep() {
         ac.abort();
         throw new DOMException("The operation was aborted.", "AbortError");

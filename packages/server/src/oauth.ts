@@ -6,8 +6,12 @@ import { getUserByGithubId, upsertUser } from "./db.js";
 
 const GITHUB_CLIENT_ID = process.env.GITHUB_CLIENT_ID || "";
 const GITHUB_CLIENT_SECRET = process.env.GITHUB_CLIENT_SECRET || "";
-const OAUTH_CALLBACK_URL = process.env.OAUTH_CALLBACK_URL || "";
+const OAUTH_CALLBACK_URL =
+  process.env.OAUTH_CALLBACK_URL || process.env.GITHUB_REDIRECT_URI || "";
 const APP_SCHEME = process.env.APP_SCHEME || "pocket-code";
+
+const MAX_OAUTH_STATES = 1000;
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 // CSRF state store with expiry
 const stateStore = new Map<string, number>();
@@ -16,7 +20,7 @@ const stateStore = new Map<string, number>();
 setInterval(() => {
   const now = Date.now();
   for (const [state, ts] of stateStore) {
-    if (now - ts > 10 * 60 * 1000) stateStore.delete(state);
+    if (now - ts > OAUTH_STATE_TTL_MS) stateStore.delete(state);
   }
 }, 5 * 60 * 1000);
 
@@ -33,8 +37,16 @@ export async function handleOAuthRoute(
 
   // Start OAuth flow
   if (url.pathname === "/oauth/github/start") {
+    const now = Date.now();
+    for (const [existingState, ts] of stateStore) {
+      if (now - ts > OAUTH_STATE_TTL_MS) stateStore.delete(existingState);
+    }
+    if (stateStore.size >= MAX_OAUTH_STATES) {
+      const oldestKey = stateStore.keys().next().value;
+      if (oldestKey !== undefined) stateStore.delete(oldestKey);
+    }
     const state = crypto.randomUUID();
-    stateStore.set(state, Date.now());
+    stateStore.set(state, now);
 
     const callbackUrl = OAUTH_CALLBACK_URL || `${url.origin}/oauth/github/callback`;
     const githubUrl = new URL("https://github.com/login/oauth/authorize");
@@ -104,7 +116,7 @@ export async function handleOAuthRoute(
       };
 
       // Find or create user
-      let user = getUserByGithubId(ghUser.id);
+      const user = getUserByGithubId(ghUser.id);
       const userId = user?.userId || `gh_${ghUser.id}`;
 
       upsertUser({

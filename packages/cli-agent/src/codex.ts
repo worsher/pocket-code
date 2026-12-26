@@ -5,6 +5,7 @@
 // 与 claude 适配器"清 ANTHROPIC_*"策略相反且有意。
 
 import type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec, CliEvent } from "./types.js";
+import { sanitizeCliEnv } from "./env.js";
 
 interface CodexItem {
   id?: string;
@@ -51,7 +52,12 @@ export const codexAdapter = {
         "--dangerously-bypass-approvals-and-sandbox",
         message,
       ],
-      env: { ...process.env },
+      env: sanitizeCliEnv(process.env, [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "GOOGLE_GENERATIVE_AI_API_KEY",
+        "GEMINI_API_KEY",
+      ]),
       cwd: ctx.workspace,
     };
   },

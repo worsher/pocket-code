@@ -86,6 +86,31 @@ describe("geminiAdapter.buildSpawn", () => {
     if (prevModel !== undefined) process.env.GEMINI_CLI_MODEL = prevModel;
   });
 
+  it("strips Pocket internal secrets and cross-provider keys", () => {
+    const saved = {
+      JWT_SECRET: process.env.JWT_SECRET,
+      RELAY_SECRET: process.env.RELAY_SECRET,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    };
+    process.env.JWT_SECRET = "jwt-s";
+    process.env.RELAY_SECRET = "relay-s";
+    process.env.OPENAI_API_KEY = "oai-s";
+    process.env.GEMINI_API_KEY = "gem-s";
+    try {
+      const spec = geminiAdapter.buildSpawn("do it", { workspace: "/ws" });
+      expect(spec.env.JWT_SECRET).toBeUndefined();
+      expect(spec.env.RELAY_SECRET).toBeUndefined();
+      expect(spec.env.OPENAI_API_KEY).toBeUndefined();
+      expect(spec.env.GEMINI_API_KEY).toBe("gem-s");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   it("prefixes customPrompt into the message (旧路径丢弃,有意差异)", () => {
     const spec = geminiAdapter.buildSpawn("msg", { workspace: "/ws", customPrompt: "rules" });
     expect(spec.args[1]).toBe("## Project Instructions\nrules\n\nmsg");

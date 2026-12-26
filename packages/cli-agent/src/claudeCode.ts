@@ -3,6 +3,7 @@
 // 解析形态参考既有 parseClaudeLine 实现(proven 对接真实 claude-code)。
 
 import type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec, CliEvent } from "./types.js";
+import { sanitizeCliEnv } from "./env.js";
 
 /** 安全转为非负整数,无效值归零。 */
 function toCount(v: unknown): number {
@@ -39,18 +40,24 @@ export const claudeCodeAdapter = {
     if (ctx.resumeSessionId) {
       args.unshift("--resume", ctx.resumeSessionId);
     }
-    // claude CLI 使用自身存储的 OAuth 凭证与自身配置的模型;清除宿主 shell
-    // 里可能残留的 ANTHROPIC_* 覆盖项(API key/镜像 base URL/模型指定),
-    // 否则旧值会劫持 CLI(真机案例:ANTHROPIC_MODEL 指向已下线模型 → 404)。
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-    delete env.ANTHROPIC_BASE_URL;
-    delete env.ANTHROPIC_MODEL;
-    delete env.ANTHROPIC_SMALL_FAST_MODEL;
-    delete env.ANTHROPIC_DEFAULT_OPUS_MODEL;
-    delete env.ANTHROPIC_DEFAULT_SONNET_MODEL;
-    delete env.ANTHROPIC_DEFAULT_HAIKU_MODEL;
+    // Default keeps CLI's own OAuth auth and strips ambient ANTHROPIC_* overrides
+    // (avoids stale shell vars hijacking CLI). Set CLAUDE_CLI_AUTH_MODE=api-key
+    // to preserve ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / ANTHROPIC_BASE_URL.
+    const authMode = (process.env.CLAUDE_CLI_AUTH_MODE || "cli-default").trim().toLowerCase();
+    const stripKeys = [
+      "ANTHROPIC_MODEL",
+      "ANTHROPIC_SMALL_FAST_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      "OPENAI_API_KEY",
+      "GOOGLE_GENERATIVE_AI_API_KEY",
+      "GEMINI_API_KEY",
+    ];
+    if (authMode !== "api-key") {
+      stripKeys.push("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL");
+    }
+    const env = sanitizeCliEnv(process.env, stripKeys);
     return {
       cmd: process.env.CLAUDE_CLI_PATH || "claude",
       args,

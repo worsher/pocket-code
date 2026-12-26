@@ -44,13 +44,13 @@ export interface AuthPayload {
 
 /** Sign a JWT for the given user */
 export function signToken(payload: AuthPayload): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  return jwt.sign(payload, JWT_SECRET, { algorithm: "HS256", expiresIn: JWT_EXPIRES_IN });
 }
 
 /** Verify and decode a JWT. Returns null on failure. */
 export function verifyToken(token: string): AuthPayload | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as AuthPayload;
+    return jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] }) as AuthPayload;
   } catch {
     return null;
   }

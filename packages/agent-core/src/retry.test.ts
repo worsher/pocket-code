@@ -33,4 +33,18 @@ describe("abortableSleep", () => {
     ac2.abort();
     await expect(abortableSleep(60_000, ac2.signal)).rejects.toThrow();
   });
+
+  it("creates AbortError even when globalThis.DOMException is unavailable", async () => {
+    const orig = (globalThis as any).DOMException;
+    (globalThis as any).DOMException = undefined;
+    try {
+      const ac = new AbortController();
+      ac.abort();
+      await expect(abortableSleep(1000, ac.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+    } finally {
+      (globalThis as any).DOMException = orig;
+    }
+  });
 });

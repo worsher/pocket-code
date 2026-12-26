@@ -4,7 +4,7 @@
 // 暂存,故同步是"工作区版 Dropbox",用户 git 历史保持纯净。
 // 详见 spec 第 4 节。
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -254,6 +254,74 @@ export async function readSnapshotFile(
 }
 
 /**
+ * Reads multiple git objects in a single `git cat-file --batch` invocation.
+ */
+async function readGitBlobsBatch(
+  repoDir: string,
+  objectIds: string[],
+  stateRoot?: string
+): Promise<Buffer[]> {
+  if (objectIds.length === 0) return [];
+  const stdout = await new Promise<Buffer>((resolve, reject) => {
+    const child = spawn("git", gitArgs(repoDir, ["cat-file", "--batch"], stateRoot), {
+      cwd: repoDir,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    child.stdout.on("data", (chunk: Buffer) => outChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => errChunks.push(chunk));
+    child.on("error", fail);
+    child.stdin.on("error", () => {
+      // Child may exit early and close stdin; close handler reports the real error.
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      if (code !== 0) {
+        const stderr = Buffer.concat(errChunks).toString("utf-8").trim();
+        reject(new Error(stderr || `git cat-file --batch exited with code ${code}`));
+        return;
+      }
+      resolve(Buffer.concat(outChunks));
+    });
+    child.stdin.end(`${objectIds.join("\n")}\n`);
+  });
+
+  const blobs: Buffer[] = [];
+  let offset = 0;
+  for (const oid of objectIds) {
+    const nl = stdout.indexOf(0x0a, offset);
+    if (nl === -1) {
+      throw new Error(`Malformed git cat-file --batch header for ${oid}`);
+    }
+    const header = stdout.subarray(offset, nl).toString("utf-8");
+    const parts = header.split(" ");
+    if (parts.length !== 3 || parts[1] !== "blob") {
+      throw new Error(`Unexpected git cat-file --batch response for ${oid}: ${header}`);
+    }
+    const size = parseInt(parts[2], 10);
+    if (!Number.isFinite(size) || size < 0) {
+      throw new Error(`Invalid blob size in git cat-file --batch response for ${oid}: ${header}`);
+    }
+    const contentStart = nl + 1;
+    const contentEnd = contentStart + size;
+    if (contentEnd > stdout.byteLength) {
+      throw new Error(`Truncated blob payload in git cat-file --batch response for ${oid}`);
+    }
+    blobs.push(stdout.subarray(contentStart, contentEnd));
+    offset = contentEnd + (stdout[contentEnd] === 0x0a ? 1 : 0);
+  }
+  return blobs;
+}
+
+/**
  * Builds a platform-neutral content snapshot for replica comparison. Git commit
  * IDs cannot be recomputed by the mobile filesystem, so synchronization uses a
  * sorted path/size/MD5 manifest and hashes that manifest with SHA-256.
@@ -263,26 +331,38 @@ export async function describeSnapshot(
   commit: string,
   stateRoot?: string
 ): Promise<SnapshotContentManifest> {
-  const output = await git(
+  const output = await git(repoDir, ["ls-tree", "-r", "-z", commit], undefined, stateRoot);
+  const entries: Array<{ path: string; object: string }> = [];
+  for (const record of output.split("\0")) {
+    if (!record) continue;
+    const tabIdx = record.indexOf("\t");
+    if (tabIdx === -1) continue;
+    const meta = record.slice(0, tabIdx).split(" ");
+    const path = record.slice(tabIdx + 1);
+    if (meta[1] !== "blob" || !meta[2]) continue;
+    if (isSensitiveWorkspacePath(path)) continue;
+    entries.push({ path, object: meta[2] });
+  }
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  if (entries.length === 0) {
+    return {
+      snapshot: createHash("sha256").update("[]").digest("hex"),
+      files: [],
+    };
+  }
+  const blobs = await readGitBlobsBatch(
     repoDir,
-    ["ls-tree", "-r", "-z", "--name-only", commit],
-    undefined,
+    entries.map((entry) => entry.object),
     stateRoot
   );
-  const paths = output
-    .split("\0")
-    .filter(Boolean)
-    .filter((path) => !isSensitiveWorkspacePath(path))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const files: SnapshotManifestFile[] = [];
-  for (const path of paths) {
-    const content = await readSnapshotFile(repoDir, commit, path, stateRoot);
-    files.push({
-      path,
+  const files: SnapshotManifestFile[] = entries.map((entry, idx) => {
+    const content = blobs[idx];
+    return {
+      path: entry.path,
       size: content.byteLength,
       digest: createHash("md5").update(content).digest("hex"),
-    });
-  }
+    };
+  });
   return {
     snapshot: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
     files,

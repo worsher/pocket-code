@@ -3,6 +3,7 @@
 // 与旧路径唯一有意差异:customPrompt 非空时拼为消息前缀(旧路径丢弃)。
 
 import type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec, CliEvent } from "./types.js";
+import { sanitizeCliEnv } from "./env.js";
 
 /** gemini stream-json 行结构(NDJSON) */
 interface GeminiStreamLine {
@@ -40,10 +41,14 @@ export const geminiAdapter = {
     const extensions = process.env.GEMINI_CLI_EXTENSIONS?.split(",").filter(Boolean) ?? [];
     args.push("--extensions", ...(extensions.length > 0 ? extensions : ["__none__"]));
 
-    // 清除 GCP 项目变量,避免干扰 gemini CLI 的项目选择
-    const env = { ...process.env };
-    delete env.GOOGLE_CLOUD_PROJECT;
-    delete env.GCLOUD_PROJECT;
+    // 清除 GCP 项目变量与跨厂商/内部密钥,避免干扰 gemini CLI 的项目选择
+    const env = sanitizeCliEnv(process.env, [
+      "GOOGLE_CLOUD_PROJECT",
+      "GCLOUD_PROJECT",
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_AUTH_TOKEN",
+      "OPENAI_API_KEY",
+    ]);
 
     return {
       cmd: process.env.GEMINI_CLI_PATH || "gemini",

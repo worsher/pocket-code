@@ -1,6 +1,7 @@
 // 文件类工具:行为等价迁移自 packages/server/src/tools.ts(readFile/writeFile/editFile/listFiles/searchFiles)。
 // core 包零依赖:不直接碰 fs/child_process,而是经由 RuntimeBackend 抽象(Node/浏览器后端各自实现)。
 import { safePath } from "../safePath.js";
+import { shellQuote } from "./shellQuote.js";
 import type { RuntimeBackend, ToolSchema } from "../types.js";
 import type { ToolDef } from "./registry.js";
 
@@ -235,12 +236,12 @@ export function buildFileTools(workspace: string): ToolDef[] {
           .filter(Boolean)
           .join(" ");
 
-        const includeFlag = include ? `--include=${JSON.stringify(include)}` : "";
-        const safePattern = JSON.stringify(pattern);
+        const includeFlag = include ? `--include=${shellQuote(include)}` : "";
+        const safePattern = shellQuote(pattern);
 
         const searchPath = path === "." ? workspace : safePath(workspace, path);
 
-        const cmd = `grep ${flags} ${includeFlag} -e ${safePattern} ${JSON.stringify(searchPath)}`.replace(/\s+/g, " ").trim();
+        const cmd = `grep ${flags} ${includeFlag} -e ${safePattern} -- ${shellQuote(searchPath)}`.replace(/\s+/g, " ").trim();
 
         const r = await backend.exec(cmd, { cwd: workspace, timeoutMs: 15000 });
 

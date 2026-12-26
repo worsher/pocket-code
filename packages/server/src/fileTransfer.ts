@@ -5,7 +5,7 @@ import { createReadStream, existsSync, readFileSync, readdirSync, statSync } fro
 import { join, basename, extname, relative } from "path";
 import { mkdir, writeFile, readFile, stat as fsStat } from "fs/promises";
 import { verifyToken } from "./auth.js";
-import { getSession } from "./db.js";
+import { getSession, listUserSessions } from "./db.js";
 import { getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
 import { resolveWorkspaceEntryChecked } from "./workspacePath.js";
 import { isUuid, type WorkspaceHandle } from "@pocket-code/workspace-core";
@@ -381,6 +381,11 @@ export async function handleWorkspaceSync(
   const projectId = url.searchParams.get("projectId");
   if (!projectId) {
     sendJson(res, 400, { error: "projectId is required" });
+    return;
+  }
+
+  if (!isUuid(projectId) && listUserSessions(auth.userId, 1, projectId).length === 0) {
+    sendJson(res, 403, { error: "Access denied to workspace" });
     return;
   }
 

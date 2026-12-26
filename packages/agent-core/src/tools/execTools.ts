@@ -4,6 +4,7 @@
 import type { RuntimeBackend, ToolSchema } from "../types.js";
 import type { ToolDef } from "./registry.js";
 import { safePath } from "../safePath.js";
+import { shellQuote } from "./shellQuote.js";
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -19,8 +20,15 @@ const GIT_ENV = { GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" };
  * - 否则遍历根的一级子目录,对每个目录条目调用 listFiles(<dirName>) 检查是否含 ".git"；
  *   恰好一个匹配 → 返回该子目录名；零个或多个匹配 → 返回 undefined。
  */
-export async function resolveGitCwd(backend: RuntimeBackend, path?: string): Promise<string | undefined> {
-  if (path) return path;
+export async function resolveGitCwd(
+  backend: RuntimeBackend,
+  path?: string,
+  workspace?: string
+): Promise<string | undefined> {
+  if (path) {
+    if (workspace) safePath(workspace, path);
+    return path;
+  }
 
   const rootEntries = await backend.listFiles(".");
   const hasGitAtRoot = rootEntries.some((e) => e.type === "dir" && e.name === ".git");
@@ -112,7 +120,7 @@ export function buildExecTools(workspace: string): ToolDef[] {
           return await backend.runCredentialAwareGit("gitClone", { url, dir: target });
         }
         // gitClone 在 workspace 根跑,不经 resolveGitCwd(尚不存在仓库可解析)
-        const r = await backend.exec(`git clone --depth 1 ${url} ${target}`, {
+        const r = await backend.exec(`git clone --depth 1 -- ${shellQuote(url)} ${shellQuote(target)}`, {
           cwd: workspace,
           timeoutMs: 60000,
           env: GIT_ENV,
@@ -149,7 +157,7 @@ export function buildExecTools(workspace: string): ToolDef[] {
     async execute(backend: RuntimeBackend, args: Record<string, unknown>) {
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
+        const cwd = await resolveGitCwd(backend, path, workspace);
         const r = await backend.exec("git status --porcelain", {
           cwd, timeoutMs: 10000, env: GIT_ENV, isolateHome: true,
         });
@@ -186,8 +194,8 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const filepath = args.filepath as string;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
-        const r = await backend.exec(`git add ${filepath}`, {
+        const cwd = await resolveGitCwd(backend, path, workspace);
+        const r = await backend.exec(`git add -- ${shellQuote(filepath)}`, {
           cwd, timeoutMs: 10000, env: GIT_ENV, isolateHome: true,
         });
         if (r.exitCode !== 0) {
@@ -219,9 +227,8 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const message = args.message as string;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
-        const safeMsg = message.replace(/'/g, "'\\''");
-        const r = await backend.exec(`git commit -m '${safeMsg}'`, {
+        const cwd = await resolveGitCwd(backend, path, workspace);
+        const r = await backend.exec(`git commit -m ${shellQuote(message)}`, {
           cwd, timeoutMs: 10000, env: GIT_ENV, isolateHome: true,
         });
         if (r.exitCode !== 0) {
@@ -255,11 +262,11 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const branch = args.branch as string | undefined;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
+        const cwd = await resolveGitCwd(backend, path, workspace);
         if (backend.runCredentialAwareGit) {
           return await backend.runCredentialAwareGit("gitPush", { remote, branch, path: cwd });
         }
-        const cmd = `git push ${remote || "origin"} ${branch || ""}`.trim();
+        const cmd = `git push -- ${shellQuote(remote || "origin")}${branch ? ` ${shellQuote(branch)}` : ""}`;
         const r = await backend.exec(cmd, {
           cwd, timeoutMs: 30000, env: GIT_ENV, isolateHome: true,
         });
@@ -294,11 +301,11 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const branch = args.branch as string | undefined;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
+        const cwd = await resolveGitCwd(backend, path, workspace);
         if (backend.runCredentialAwareGit) {
           return await backend.runCredentialAwareGit("gitPull", { remote, branch, path: cwd });
         }
-        const cmd = `git pull ${remote || "origin"} ${branch || ""}`.trim();
+        const cmd = `git pull -- ${shellQuote(remote || "origin")}${branch ? ` ${shellQuote(branch)}` : ""}`;
         const r = await backend.exec(cmd, {
           cwd, timeoutMs: 30000, env: GIT_ENV, isolateHome: true,
         });
@@ -331,8 +338,9 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const depth = args.depth as number | undefined;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
-        const n = depth || 10;
+        const cwd = await resolveGitCwd(backend, path, workspace);
+        const rawN = Math.floor(Number(depth));
+        const n = Number.isFinite(rawN) && rawN >= 1 ? Math.min(rawN, 500) : 10;
         const r = await backend.exec(`git log -${n} --format='%h|%s|%an|%ai'`, {
           cwd, timeoutMs: 10000, env: GIT_ENV, isolateHome: true,
         });
@@ -369,9 +377,9 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const name = args.name as string | undefined;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
+        const cwd = await resolveGitCwd(backend, path, workspace);
         if (name) {
-          const r = await backend.exec(`git branch ${name}`, {
+          const r = await backend.exec(`git branch -- ${shellQuote(name)}`, {
             cwd, timeoutMs: 10000, env: GIT_ENV, isolateHome: true,
           });
           if (r.exitCode !== 0) {
@@ -417,8 +425,8 @@ export function buildExecTools(workspace: string): ToolDef[] {
       const ref = args.ref as string;
       const path = args.path as string | undefined;
       try {
-        const cwd = await resolveGitCwd(backend, path);
-        const r = await backend.exec(`git checkout ${ref}`, {
+        const cwd = await resolveGitCwd(backend, path, workspace);
+        const r = await backend.exec(`git checkout ${shellQuote(ref)}`, {
           cwd, timeoutMs: 10000, env: GIT_ENV, isolateHome: true,
         });
         if (r.exitCode !== 0) {
@@ -469,6 +477,17 @@ export function buildProcessTools(backend: RuntimeBackend): ToolDef[] {
       const command = args.command as string;
       const cwd = args.cwd as string | undefined;
       try {
+        if (cwd !== undefined) {
+          if (
+            cwd.includes("\0") ||
+            cwd.startsWith("/") ||
+            cwd.startsWith("\\") ||
+            /^[a-zA-Z]:/.test(cwd) ||
+            cwd.split(/[/\\]/).includes("..")
+          ) {
+            return { success: false, error: "Path traversal not allowed" };
+          }
+        }
         const { processId } = await be.startProcess!(command, { cwd });
         return { success: true, processId };
       } catch (err) {

@@ -34,6 +34,11 @@ export async function runCliAgent(
     throw new Error(`adapter ${adapter.id} must implement parseLine or createParser`);
   }
 
+  if (signal?.aborted) {
+    onEvent({ type: "done" });
+    return { fullText: "" };
+  }
+
   const proc = spawnFn(spec.cmd, spec.args, {
     cwd: spec.cwd,
     stdio: ["pipe", "pipe", "pipe"],
@@ -45,11 +50,12 @@ export async function runCliAgent(
   // 立即关闭 stdin,避免 CLI 等待输入(真机实测会等 3s)。
   proc.stdin?.end();
 
+  const onAbort = () => {
+    if (proc.pid) killProcessTree(proc.pid);
+    else proc.kill("SIGTERM");
+  };
   if (signal) {
-    signal.addEventListener("abort", () => {
-      if (proc.pid) killProcessTree(proc.pid);
-      else proc.kill("SIGTERM");
-    });
+    signal.addEventListener("abort", onAbort);
   }
 
   let fullText = "";
@@ -110,6 +116,7 @@ export async function runCliAgent(
 
     proc.on("close", (code: number | null) => {
       if (idleTimer) clearTimeout(idleTimer);
+      signal?.removeEventListener("abort", onAbort);
       if (lineBuffer.trim()) drainLine(lineBuffer);
       // CLI 常以非零码退出却实际成功:只有"零输出且非中止且未报错"才判为失败。
       if (code !== 0 && !signal?.aborted && !producedOutput && !errorEmitted) {
@@ -122,6 +129,7 @@ export async function runCliAgent(
 
     proc.on("error", (err: Error) => {
       if (idleTimer) clearTimeout(idleTimer);
+      signal?.removeEventListener("abort", onAbort);
       if (!errorEmitted) {
         onEvent({
           type: "error",

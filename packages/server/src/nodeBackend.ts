@@ -1,6 +1,7 @@
 // NodeBackend: server 侧 RuntimeBackend 实现。执行细节下沉自 tools.ts 的 shellExec/writeFile/listFiles
 // 工具实现(host execAsync / docker execInContainer 分支、isolateHome、writeFile isNew+mkdir -p)。
 import { readFile, writeFile, readdir, stat, mkdir } from "node:fs/promises";
+import { sanitizeHostExecEnv } from "./hostExecEnv.js";
 import { exec } from "node:child_process";
 import { promisify } from "node:util";
 import { dirname, join, isAbsolute, relative } from "node:path";
@@ -126,7 +127,7 @@ async function shellExec(
   } catch (error) {
     return { stdout: "", stderr: errMessage(error), exitCode: 127 };
   }
-  const env: Record<string, string> = { ...(process.env as Record<string, string>), ...opts.env };
+  const env = sanitizeHostExecEnv(process.env, opts.env);
   if (opts.isolateHome) env.HOME = workspace;
 
   try {

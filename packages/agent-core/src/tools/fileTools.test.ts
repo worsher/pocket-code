@@ -152,4 +152,17 @@ describe("file tools", () => {
     expect(r.success).toBe(false);
     expect(r.error).toContain("traversal");
   });
+
+  it("searchFiles single-quotes pattern/include/path to neutralize shell expansion", async () => {
+    const exec = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 1 }));
+    const registry = buildToolRegistry(makeFakeBackend({ exec }), "/ws");
+    await registry.run("searchFiles", {
+      pattern: "$(whoami)`id`'x'",
+      include: "*.ts;echo hi",
+    });
+    const cmd = (exec.mock.calls as Array<any[]>)[0][0] as string;
+    expect(cmd).toContain("-e '$(whoami)`id`'\\''x'\\'''");
+    expect(cmd).toContain("--include='*.ts;echo hi'");
+    expect(cmd).toContain(" -- '/ws'");
+  });
 });

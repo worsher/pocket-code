@@ -80,7 +80,7 @@ export function getUserQuota(userId: string): UserQuota {
   }
 
   const tier = (record.tier as UserTier) || "free";
-  let usage: ResourceUsage = {
+  const usage: ResourceUsage = {
     dailyApiCallsUsed: record.dailyApiCallsUsed,
     totalContainerTimeSec: record.totalContainerTimeSec,
     diskUsageMB: record.diskUsageMB,

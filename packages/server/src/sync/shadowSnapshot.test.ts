@@ -149,6 +149,45 @@ describe("shadowSnapshot", () => {
     });
   });
 
+  it("describeSnapshot handles empty trees, binary payloads with NUL/LF, and excludes sensitive paths", async () => {
+    const { createHash } = await import("node:crypto");
+    const emptyRepo = mkdtempSync(join(tmpdir(), "pc-empty-"));
+    try {
+      git(emptyRepo, "init", "-q", "-b", "main");
+      const emptySnap = await createSnapshot(emptyRepo);
+      const emptyManifest = await describeSnapshot(emptyRepo, emptySnap.commit);
+      expect(emptyManifest.files).toEqual([]);
+      expect(emptyManifest.snapshot).toBe(createHash("sha256").update("[]").digest("hex"));
+    } finally {
+      rmSync(emptyRepo, { recursive: true, force: true });
+    }
+
+    const bin = Buffer.from([0x00, 0x0a, 0x0d, 0x00, 0xff, 0xfe, 0x0a]);
+    writeFileSync(join(repo, "raw.bin"), bin);
+    writeFileSync(join(repo, "multi line.txt"), "line1\nline2\nline3");
+    writeFileSync(join(repo, ".git-credentials"), "https://user:secret@example.com\n");
+    git(repo, "add", "-f", "raw.bin", "multi line.txt", ".git-credentials");
+    git(repo, "commit", "-qm", "with binary and sensitive");
+    const headWithSensitive = git(repo, "rev-parse", "HEAD");
+    rmSync(join(repo, ".git-credentials"));
+
+    const manifest = await describeSnapshot(repo, headWithSensitive);
+    const paths = manifest.files.map((f) => f.path);
+    expect(paths).toContain("raw.bin");
+    expect(paths).toContain("multi line.txt");
+    expect(paths).not.toContain(".git-credentials");
+    expect(manifest.files.find((f) => f.path === "raw.bin")).toEqual({
+      path: "raw.bin",
+      size: bin.byteLength,
+      digest: createHash("md5").update(bin).digest("hex"),
+    });
+    expect(manifest.files.find((f) => f.path === "multi line.txt")).toEqual({
+      path: "multi line.txt",
+      size: Buffer.byteLength("line1\nline2\nline3"),
+      digest: createHash("md5").update("line1\nline2\nline3").digest("hex"),
+    });
+  });
+
   it("clearSnapshots removes the private ref and leaves the repo pristine", async () => {
     await createSnapshot(repo);
     expect(git(repo, "rev-parse", "refs/pocket-code/worktree")).toMatch(/^[0-9a-f]{40}$/);

@@ -71,8 +71,8 @@ export async function runAgentLoop(
     }
     steps++;
 
-    let stepText = "";
-    let toolCalls: ToolCallReq[] = [];
+    let stepText: string;
+    let toolCalls: ToolCallReq[];
     let retryAttempt = 0; // 仅 retryable 消耗;降级重发不占预算(D-P13-4)
     let converged = false; // catch 内已定终态(aborted/error)→ 跳出 step 循环
 

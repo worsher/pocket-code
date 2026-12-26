@@ -98,6 +98,49 @@ describe("git tools", () => {
     });
     expect(exec).not.toHaveBeenCalled();
   });
+
+  it("single-quotes git arguments and clamps gitLog depth", async () => {
+    const exec = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const registry = buildToolRegistry(makeFakeBackend({ exec }), "/ws");
+
+    await registry.run("gitAdd", { filepath: "a$(id).ts" });
+    await registry.run("gitBranch", { name: "feat;rm -rf /" });
+    await registry.run("gitCheckout", { ref: "main`id`" });
+    await registry.run("gitPush", { remote: "origin", branch: "feat'x" });
+    await registry.run("gitPull", { remote: "origin", branch: "main$(echo)" });
+    await registry.run("gitClone", { url: "https://example.com/a.git", dir: "repo dir" });
+    await registry.run("gitLog", { depth: "10; echo pwned" });
+    await registry.run("gitLog", { depth: 9999 });
+
+    const cmds = exec.mock.calls.map((c: any) => c[0] as string);
+    expect(cmds[0]).toBe("git add -- 'a$(id).ts'");
+    expect(cmds[1]).toBe("git branch -- 'feat;rm -rf /'");
+    expect(cmds[2]).toBe("git checkout 'main`id`'");
+    expect(cmds[3]).toBe("git push -- 'origin' 'feat'\\''x'");
+    expect(cmds[4]).toBe("git pull -- 'origin' 'main$(echo)'");
+    expect(cmds[5]).toBe("git clone --depth 1 -- 'https://example.com/a.git' 'repo dir'");
+    expect(cmds[6]).toBe("git log -10 --format='%h|%s|%an|%ai'");
+    expect(cmds[7]).toBe("git log -500 --format='%h|%s|%an|%ai'");
+  });
+
+  it("rejects path traversal in gitStatus path and runInBackground cwd", async () => {
+    const exec = vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 0 }));
+    const startProcess = vi.fn(async () => ({ processId: "p1" }));
+    const registry = buildToolRegistry(
+      makeFakeBackend({ exec, startProcess, stopProcess: vi.fn(async () => {}) }),
+      "/ws"
+    );
+
+    const statusRes: any = await registry.run("gitStatus", { path: "../../etc" });
+    expect(statusRes.success).toBe(false);
+    expect(statusRes.error).toContain("traversal");
+    expect(exec).not.toHaveBeenCalled();
+
+    const bgRes: any = await registry.run("runInBackground", { command: "ls", cwd: "../../etc" });
+    expect(bgRes.success).toBe(false);
+    expect(bgRes.error).toContain("traversal");
+    expect(startProcess).not.toHaveBeenCalled();
+  });
 });
 
 describe("stopProcess schema", () => {

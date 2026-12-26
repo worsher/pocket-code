@@ -93,6 +93,25 @@ describe("runCliAgent", () => {
     await p;
     expect(proc.kill).toHaveBeenCalled(); // 进程被终止(pid 路径或回退到 proc.kill)
   });
+
+  it("does not spawn on pre-aborted signal and removes abort listener on close", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const spawnFn = vi.fn();
+    const events: CliEvent[] = [];
+    const res = await runCliAgent(claudeCodeAdapter, "hi", ctx, (e) => events.push(e), ac.signal, spawnFn);
+    expect(spawnFn).not.toHaveBeenCalled();
+    expect(res).toEqual({ fullText: "" });
+    expect(events).toEqual([{ type: "done" }]);
+
+    const ac2 = new AbortController();
+    const removeSpy = vi.spyOn(ac2.signal, "removeEventListener");
+    const proc = makeFakeProc();
+    const p = runCliAgent(claudeCodeAdapter, "hi", ctx, () => {}, ac2.signal, () => proc);
+    proc.finish(0);
+    await p;
+    expect(removeSpy).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
 });
 
 describe("runCliAgent parser selection", () => {

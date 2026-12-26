@@ -134,8 +134,7 @@ function getOrCreateSharedSession(
   const pending = pendingSessionCreates.get(sessionId);
   if (pending) return pending;
 
-  let creating!: Promise<AgentSession>;
-  creating = createSession(sessionId, userId, projectId)
+  const creating: Promise<AgentSession> = createSession(sessionId, userId, projectId)
     .then((created) => {
       sessions.set(sessionId, created);
       return created;
@@ -1713,6 +1712,27 @@ export function createMessageHandler(
             }
             const sess = session;
             await runInSessionTurnLane(sess.sessionId, async () => {
+              if (!hasCurrentWriterGeneration(sess)) {
+                if (msg.turnId) {
+                  const goalStream = stream ?? getSessionStream(sess.sessionId);
+                  goalStream.publish({
+                    type: "error",
+                    message: "Workspace writer generation is stale; reconnect before writing.",
+                    turnId: msg.turnId,
+                  });
+                  goalStream.publish({
+                    type: "done",
+                    stopReason: "error",
+                    turnId: msg.turnId,
+                  });
+                } else {
+                  send({
+                    type: "error",
+                    error: "Workspace writer generation is stale; reconnect before writing.",
+                  });
+                }
+                return;
+              }
               if (sess.goal && !msg.replace) {
                 send({ type: "error", error: "已有进行中的目标,重复创建需 replace" });
                 return;
@@ -1769,6 +1789,26 @@ export function createMessageHandler(
               }
               case "resume": {
                 await runInSessionTurnLane(sess.sessionId, async () => {
+                  if (!hasCurrentWriterGeneration(sess)) {
+                    if (msg.turnId) {
+                      ctlStream.publish({
+                        type: "error",
+                        message: "Workspace writer generation is stale; reconnect before writing.",
+                        turnId: msg.turnId,
+                      });
+                      ctlStream.publish({
+                        type: "done",
+                        stopReason: "error",
+                        turnId: msg.turnId,
+                      });
+                    } else {
+                      send({
+                        type: "error",
+                        error: "Workspace writer generation is stale; reconnect before writing.",
+                      });
+                    }
+                    return;
+                  }
                   // Pause/cancel bypass the lane. Re-read after acquiring it so a
                   // queued resume cannot resurrect a goal cancelled while it waited.
                   const g = sess.goal;

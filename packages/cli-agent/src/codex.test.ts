@@ -117,6 +117,31 @@ describe("codexAdapter.buildSpawn", () => {
     delete process.env.__CODEX_TEST_SENTINEL;
   });
 
+  it("strips Pocket internal secrets and cross-provider keys", () => {
+    const saved = {
+      JWT_SECRET: process.env.JWT_SECRET,
+      RELAY_SECRET: process.env.RELAY_SECRET,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    };
+    process.env.JWT_SECRET = "jwt-s";
+    process.env.RELAY_SECRET = "relay-s";
+    process.env.ANTHROPIC_API_KEY = "ant-s";
+    process.env.OPENAI_API_KEY = "oai-s";
+    try {
+      const spec = codexAdapter.buildSpawn("do it", { workspace: "/ws" });
+      expect(spec.env.JWT_SECRET).toBeUndefined();
+      expect(spec.env.RELAY_SECRET).toBeUndefined();
+      expect(spec.env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(spec.env.OPENAI_API_KEY).toBe("oai-s");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   it("prefixes customPrompt into the message", () => {
     const spec = codexAdapter.buildSpawn("msg", { workspace: "/ws", customPrompt: "rules" });
     expect(spec.args[spec.args.length - 1]).toBe("## Project Instructions\nrules\n\nmsg");

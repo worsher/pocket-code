@@ -153,6 +153,39 @@ describe("claudeCodeAdapter.buildSpawn", () => {
     expect(spec.env.ANTHROPIC_SMALL_FAST_MODEL).toBeUndefined();
   });
 
+  it("strips Pocket internal secrets and preserves ANTHROPIC_* when CLAUDE_CLI_AUTH_MODE=api-key", () => {
+    const saved = {
+      JWT_SECRET: process.env.JWT_SECRET,
+      RELAY_SECRET: process.env.RELAY_SECRET,
+      GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
+      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+      ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+      CLAUDE_CLI_AUTH_MODE: process.env.CLAUDE_CLI_AUTH_MODE,
+    };
+    process.env.JWT_SECRET = "jwt-s";
+    process.env.RELAY_SECRET = "relay-s";
+    process.env.GITHUB_CLIENT_SECRET = "gh-s";
+    process.env.OPENAI_API_KEY = "oai-s";
+    process.env.ANTHROPIC_API_KEY = "ant-s";
+    process.env.ANTHROPIC_BASE_URL = "https://proxy.example.com";
+    process.env.CLAUDE_CLI_AUTH_MODE = "api-key";
+    try {
+      const spec = claudeCodeAdapter.buildSpawn("x", { workspace: "/ws" });
+      expect(spec.env.JWT_SECRET).toBeUndefined();
+      expect(spec.env.RELAY_SECRET).toBeUndefined();
+      expect(spec.env.GITHUB_CLIENT_SECRET).toBeUndefined();
+      expect(spec.env.OPENAI_API_KEY).toBeUndefined();
+      expect(spec.env.ANTHROPIC_API_KEY).toBe("ant-s");
+      expect(spec.env.ANTHROPIC_BASE_URL).toBe("https://proxy.example.com");
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   it("appends project system prompt when customPrompt is provided", () => {
     const spec = claudeCodeAdapter.buildSpawn("x", { workspace: "/ws", customPrompt: "use tabs" });
     const i = spec.args.indexOf("--append-system-prompt");

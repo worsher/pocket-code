@@ -17,12 +17,17 @@ export function retryBackoffDelays(maxAttempts: number, baseMs = BASE_DELAY_MS):
   return delays;
 }
 
+function createAbortError(): Error {
+  const err = new Error("The operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
 /** 可中断等待:abort 时立即 reject(AbortError 语义);已 aborted 的 signal 直接 reject。 */
 export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const abortErr = () => new DOMException("The operation was aborted.", "AbortError");
     if (signal?.aborted) {
-      reject(abortErr());
+      reject(createAbortError());
       return;
     }
     const cleanup = () => signal?.removeEventListener("abort", onAbort);
@@ -33,7 +38,7 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
     const onAbort = () => {
       clearTimeout(timer);
       cleanup();
-      reject(abortErr());
+      reject(createAbortError());
     };
     signal?.addEventListener("abort", onAbort);
   });

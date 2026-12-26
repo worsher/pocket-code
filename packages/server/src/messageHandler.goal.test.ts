@@ -48,6 +48,7 @@ vi.mock("./goal/driver.js", () => ({
   runGoalDriver: (...args: unknown[]) => runGoalDriverMock(...args),
 }));
 
+const isWorkspaceSessionGenerationCurrentMock = vi.fn(() => true);
 const saveSessionGoalMock = vi.fn();
 vi.mock("./db.js", () => ({
   initDb: vi.fn(async () => {}),
@@ -57,6 +58,7 @@ vi.mock("./db.js", () => ({
   listWorkspaceProjects: vi.fn(() => []),
   deleteSession: vi.fn(() => true),
   saveSessionGoal: (...args: unknown[]) => saveSessionGoalMock(...args),
+  isWorkspaceSessionGenerationCurrent: () => isWorkspaceSessionGenerationCurrentMock(),
 }));
 
 vi.mock("./docker.js", () => ({ isDockerEnabled: () => false, getContainer: vi.fn() }));
@@ -102,6 +104,8 @@ beforeEach(() => {
   runGoalDriverMock.mockReset();
   runGoalDriverMock.mockImplementation(async (..._args: unknown[]) => undefined);
   saveSessionGoalMock.mockClear();
+  isWorkspaceSessionGenerationCurrentMock.mockReset();
+  isWorkspaceSessionGenerationCurrentMock.mockReturnValue(true);
 });
 
 function deferred<T = void>() {
@@ -537,5 +541,41 @@ describe("messageHandler — P16 goal 分发", () => {
     expect(cleanupStaleSessions(31 * 60 * 1_000)).toBe(0);
     session.currentAbort = undefined;
     expect(cleanupStaleSessions(31 * 60 * 1_000)).toBe(1);
+  });
+
+  it("rejects goal-create when workspace writer generation is stale", async () => {
+    const { sent, handler } = makeHandler();
+    await handler.onMessage(msg({ type: "init", sessionId: "g-stale" }));
+    const session = sessionObjs.get("g-stale")! as FakeSession & {
+      workspaceHandle?: Record<string, unknown>;
+    };
+    session.workspaceHandle = {
+      projectId: "proj-1",
+      replicaId: "rep-1",
+      generation: 1,
+    };
+    isWorkspaceSessionGenerationCurrentMock.mockReturnValue(false);
+
+    await handler.onMessage(
+      msg({ type: "goal-create", turnId: "stale-turn-1", content: "should be blocked" })
+    );
+
+    expect(runGoalDriverMock).not.toHaveBeenCalled();
+    expect(saveSessionGoalMock).not.toHaveBeenCalled();
+    expect(session.goal).toBeUndefined();
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        type: "error",
+        turnId: "stale-turn-1",
+        message: "Workspace writer generation is stale; reconnect before writing.",
+      })
+    );
+    expect(sent).toContainEqual(
+      expect.objectContaining({
+        type: "done",
+        stopReason: "error",
+        turnId: "stale-turn-1",
+      })
+    );
   });
 });
