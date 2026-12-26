@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
@@ -291,5 +291,64 @@ describe("WS tunnel (daemon side)", () => {
     expect(() => onWsTunnelClose("ws_t5", 1000)).not.toThrow(); // 条目已删,直接 return
     expect(() => onWsTunnelData("ws_t5", "x")).not.toThrow();
     srv.close();
+  });
+
+  it("enforces port range and TUNNEL_ALLOWED_PORTS allowlist in HTTP and WS tunnels", async () => {
+    const fetchSpy = vi.fn();
+    const httpFrames: HttpReplyFrame[] = [];
+    await proxyToLocalhost(
+      { tunnelId: "bad_0", port: 0, method: "GET", path: "/", headers: {} },
+      collect(httpFrames),
+      fetchSpy as unknown as typeof fetch
+    );
+    await proxyToLocalhost(
+      { tunnelId: "bad_hi", port: 70000, method: "GET", path: "/", headers: {} },
+      collect(httpFrames),
+      fetchSpy as unknown as typeof fetch
+    );
+    await proxyToLocalhost(
+      { tunnelId: "blocked", port: 5432, method: "GET", path: "/", headers: {} },
+      collect(httpFrames),
+      fetchSpy as unknown as typeof fetch,
+      { allowedPorts: new Set([3000, 5173]) }
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(httpFrames.every((f) => f.type === "tunnel-end" && !!(f as any).error)).toBe(true);
+
+    const wsFrames: any[] = [];
+    openLocalWebSocket(
+      { tunnelId: "ws_blocked", port: 5432, path: "/", headers: {} },
+      (f) => wsFrames.push(f),
+      { allowedPorts: new Set([5173]) }
+    );
+    expect(wsFrames).toEqual([
+      {
+        type: "tunnel-ws-close",
+        tunnelId: "ws_blocked",
+        code: 1008,
+        reason: "Tunnel port 5432 is not allowed",
+      },
+    ]);
+  });
+
+  it("preserves multiple Set-Cookie headers via getSetCookie()", async () => {
+    const headers = new Headers();
+    headers.append("set-cookie", "a=1; Path=/");
+    headers.append("set-cookie", "b=2; HttpOnly; Path=/");
+    const fakeFetch = (async () =>
+      new Response("ok", { status: 200, headers })) as unknown as typeof fetch;
+
+    const frames: HttpReplyFrame[] = [];
+    await proxyToLocalhost(
+      { tunnelId: "t_cookies", port: 3000, method: "GET", path: "/", headers: {} },
+      collect(frames),
+      fakeFetch,
+      { allowedPorts: new Set([3000]) }
+    );
+    const resp = frames.find((f) => f.type === "tunnel-response") as Extract<
+      HttpReplyFrame,
+      { type: "tunnel-response" }
+    >;
+    expect(resp.headers["set-cookie"]).toEqual(["a=1; Path=/", "b=2; HttpOnly; Path=/"]);
   });
 });

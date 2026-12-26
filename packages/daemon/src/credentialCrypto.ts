@@ -54,7 +54,9 @@ export function loadOrCreateCredentialKeyPair(pocketHome: string): DaemonCredent
     return { publicKey, keyId, secretKey: derived.secretKey };
   } catch (error) {
     if (!isMissingFile(error)) {
-      throw new Error(`Credential encryption key is invalid: ${(error as Error).message}`);
+      throw new Error(`Credential encryption key is invalid: ${(error as Error).message}`, {
+        cause: error,
+      });
     }
   }
 

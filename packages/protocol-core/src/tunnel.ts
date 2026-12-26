@@ -19,7 +19,7 @@ export const TunnelResponse = z.object({
   type: z.literal("tunnel-response"),
   tunnelId: z.string(),
   status: z.number().int(),
-  headers: z.record(z.string()),
+  headers: z.record(z.union([z.string(), z.array(z.string())])),
 });
 
 export const TunnelChunk = z.object({

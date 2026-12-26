@@ -9,7 +9,8 @@ async function startHttp(
   tunnelToken: string | null,
   tunnelCookieSecure = true,
   tunnelMode: "subdomain" | "path" = "path",
-  tunnelBaseDomain: string | null = null
+  tunnelBaseDomain: string | null = null,
+  maxBodyBytes?: number
 ): Promise<Ctx> {
   const hub = new TunnelHub();
   const frames: any[] = [];
@@ -23,6 +24,7 @@ async function startHttp(
       tunnelCookieSecure,
       tunnelMode,
       tunnelBaseDomain,
+      maxBodyBytes,
     })
   );
   await new Promise<void>((r) => server.listen(0, () => r()));
@@ -186,5 +188,69 @@ describe("createHttpHandler", () => {
     const setc = resp.headers.getSetCookie().join(";;");
     expect(setc).toContain("pc_tunnel=bda488cfdee21ccc:3000; Path=/");
     expect(setc).toContain("app=1; Path=/");
+  });
+
+  it("subdomain 模式 + TUNNEL_TOKEN: 校验通过后种 HttpOnly pc_tunnel_token 且不注入通配 CORS", async () => {
+    const ctx = await startHttp("tok", true, "subdomain", "tunnel.aigc.zj.cn");
+    ctxs.push(ctx);
+    const resp = await new Promise<{ status: number; headers: Record<string, string | string[] | undefined> }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: "127.0.0.1",
+          port: ctx.port,
+          path: "/?pc_token=tok",
+          method: "GET",
+          headers: { host: "bda488cfdee21ccc-3000.tunnel.aigc.zj.cn" },
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers }));
+        }
+      );
+      req.on("error", reject);
+      req.end();
+      const timer = setInterval(() => {
+        if (ctx.frames.length > 0) {
+          clearInterval(timer);
+          const { machineId, frame } = ctx.frames[0];
+          ctx.hub.onResponse(frame.tunnelId, 200, { "content-type": "text/plain" }, machineId);
+          ctx.hub.onEnd(frame.tunnelId, undefined, machineId);
+        }
+      }, 10);
+    });
+    expect(resp.status).toBe(200);
+    const setCookies = (resp.headers["set-cookie"] as string[] | undefined) ?? [];
+    expect(setCookies.some((c) => c.startsWith("pc_tunnel_token=tok;") && c.includes("HttpOnly"))).toBe(true);
+    expect(setCookies.some((c) => c.startsWith("pc_tunnel="))).toBe(false);
+    expect(resp.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  it("rejects oversized request bodies with 413 and cancels hub entry on premature close", async () => {
+    const ctx = await startHttp(null, true, "path", null, 16);
+    ctxs.push(ctx);
+    const tooBig = await fetch(`http://127.0.0.1:${ctx.port}/t/m_1/3000/upload`, {
+      method: "POST",
+      body: "x".repeat(64),
+    });
+    expect(tooBig.status).toBe(413);
+    expect(ctx.frames).toHaveLength(0);
+    expect(ctx.hub.size).toBe(0);
+
+    // Premature client disconnect cleans up TunnelHub entry.
+    const req = httpRequest({
+      hostname: "127.0.0.1",
+      port: ctx.port,
+      path: "/t/m_1/3000/slow",
+      method: "GET",
+    });
+    req.on("error", () => { /* expected on destroy */ });
+    req.end();
+    const t0 = Date.now();
+    while (!ctx.frames.length && Date.now() - t0 < 2000) await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.hub.size).toBe(1);
+    req.destroy();
+    const t1 = Date.now();
+    while (ctx.hub.size > 0 && Date.now() - t1 < 2000) await new Promise((r) => setTimeout(r, 10));
+    expect(ctx.hub.size).toBe(0);
   });
 });

@@ -64,4 +64,11 @@ describe("resolveTunnelTarget — path 模式", () => {
     expect(r.kind).toBe("tunnel");
     if (r.kind === "tunnel") expect(r.target).toMatchObject({ machineId: "abc123", port: 3000 });
   });
+  it("rejects out-of-range ports in both subdomain and path modes", () => {
+    expect(resolveTunnelTarget("subdomain", `bda488cfdee21ccc-0.${BASE}`, "/", undefined, BASE)).toEqual({ kind: "control" });
+    expect(resolveTunnelTarget("subdomain", `bda488cfdee21ccc-65536.${BASE}`, "/", undefined, BASE)).toEqual({ kind: "control" });
+    expect(resolveTunnelTarget("path", "h", "/t/abc123/0/", undefined, null)).toEqual({ kind: "none" });
+    expect(resolveTunnelTarget("path", "h", "/t/abc123/99999/app", undefined, null)).toEqual({ kind: "none" });
+    expect(resolveTunnelTarget("path", "h", "/app", "pc_tunnel=abc123:65536", null)).toEqual({ kind: "none" });
+  });
 });

@@ -85,7 +85,12 @@ export function handleTunnelClientMessage(
           payload: { type: "error", error: "This endpoint is a tunnel-only client" },
         });
       } else {
-        send({ type: "pair-response", success: false, error: "Pairing is not supported by this tunnel client" });
+        send({
+          type: "pair-response",
+          success: false,
+          error: "Pairing is not supported by this tunnel client",
+          ...(msg.pairRequestId ? { pairRequestId: msg.pairRequestId } : {}),
+        });
       }
       return;
     }

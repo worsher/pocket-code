@@ -43,7 +43,7 @@ export function normalizeGitRemote(value: string): string {
     // Local remotes are allowed, but remain device-scoped when used as a
     // locator. They intentionally do not collapse with hosted remotes.
     const localRemote = stripTrailingSlashes(trimmed.replace(/\\/g, "/")).replace(/\.git$/i, "");
-    if (!localRemote) throw new Error("Git remote must not be empty");
+    if (!localRemote) throw new Error("Git remote must not be empty", { cause: error });
     return localRemote;
   }
 }

@@ -41,8 +41,14 @@ export class RelayClient {
   private ws: WebSocket | null = null;
   private pendingRequests = new Map<
     string,
-    { resolve: (val: any) => void; reject: (err: any) => void }
+    {
+      resolve: (val: any) => void;
+      reject: (err: any) => void;
+      timer: ReturnType<typeof setTimeout>;
+      pairRequestId?: string;
+    }
   >();
+  private inFlightMachinesPromise: Promise<MachineInfoType[]> | null = null;
 
   public onopen?: () => void;
   public onmessage?: (event: { data: string }) => void;
@@ -91,6 +97,14 @@ export class RelayClient {
           case "pair-response": {
             const req = this.pendingRequests.get("pairing");
             if (req) {
+              if (
+                req.pairRequestId &&
+                typeof raw.pairRequestId === "string" &&
+                raw.pairRequestId !== req.pairRequestId
+              ) {
+                break;
+              }
+              clearTimeout(req.timer);
               this.pendingRequests.delete("pairing");
               try {
                 this.pinPairingKey(raw as PairDeviceResult);
@@ -105,8 +119,10 @@ export class RelayClient {
           case "machines-list": {
             const req = this.pendingRequests.get("machines");
             if (req) {
-              req.resolve(raw.machines);
+              clearTimeout(req.timer);
               this.pendingRequests.delete("machines");
+              this.inFlightMachinesPromise = null;
+              req.resolve(raw.machines);
             }
             break;
           }
@@ -140,9 +156,11 @@ export class RelayClient {
    * 挂起的只有 pairing/machines 两类且不会并发进行,全部拒绝是有意为之。
    */
   private rejectAllPending(error: Error) {
+    this.inFlightMachinesPromise = null;
     for (const [key, req] of this.pendingRequests) {
-      req.reject(error);
+      clearTimeout(req.timer);
       this.pendingRequests.delete(key);
+      req.reject(error);
     }
   }
 
@@ -199,41 +217,54 @@ export class RelayClient {
 
   /** Fetch online machines from relay */
   public getOnlineMachines(): Promise<MachineInfoType[]> {
-    return new Promise((resolve, reject) => {
+    if (this.inFlightMachinesPromise) {
+      return this.inFlightMachinesPromise;
+    }
+    const promise = new Promise<MachineInfoType[]>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return reject(new Error("Socket not open"));
       }
 
-      this.pendingRequests.set("machines", { resolve, reject });
-
-      // Timeout
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pendingRequests.has("machines")) {
           this.pendingRequests.delete("machines");
+          this.inFlightMachinesPromise = null;
           reject(new Error("Timeout fetching machines list"));
         }
       }, 5000);
 
+      this.pendingRequests.set("machines", { resolve, reject, timer });
+
       this.ws.send(JSON.stringify({ type: "list-machines" }));
     });
+    this.inFlightMachinesPromise = promise.finally(() => {
+      if (this.inFlightMachinesPromise === promise) {
+        this.inFlightMachinesPromise = null;
+      }
+    });
+    return this.inFlightMachinesPromise;
   }
 
   /** Initiate pairing flow */
   public pairDevice(pairingCode: string, targetMachineId?: string): Promise<PairDeviceResult> {
+    if (this.pendingRequests.has("pairing")) {
+      return Promise.reject(new Error("A pairing request is already in progress"));
+    }
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         return reject(new Error("Socket not open"));
       }
 
-      this.pendingRequests.set("pairing", { resolve, reject });
+      const pairRequestId = `pair_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-      // Timeout
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pendingRequests.has("pairing")) {
           this.pendingRequests.delete("pairing");
           reject(new Error("Pairing request timed out. Make sure the daemon is online."));
         }
       }, 10000);
+
+      this.pendingRequests.set("pairing", { resolve, reject, timer, pairRequestId });
 
       this.ws.send(
         JSON.stringify({
@@ -242,6 +273,7 @@ export class RelayClient {
           deviceId: this.opts.deviceId,
           deviceName: this.opts.deviceName,
           machineId: targetMachineId,
+          pairRequestId,
         })
       );
     });

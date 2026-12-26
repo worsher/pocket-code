@@ -21,6 +21,12 @@ const PATH_COOKIE_RE = /(?:^|;\s*)pc_tunnel=([^:;]+):(\d+)/;
 // machineId(hex)-port,后接 .<baseDomain>。machineId 段限 hex 以贴合纯 hex 生成规则。
 const SUB_LABEL_RE = /^([0-9a-f]+)-(\d+)$/i;
 
+function parseValidPort(raw: string): number | null {
+  const port = parseInt(raw, 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return port;
+}
+
 export function resolveTunnelTarget(
   mode: TunnelMode,
   host: string | undefined,
@@ -36,9 +42,11 @@ export function resolveTunnelTarget(
     const label = hostname.slice(0, -suffix.length); // <machineId>-<port>
     const m = label.match(SUB_LABEL_RE);
     if (!m) return { kind: "control" };
+    const port = parseValidPort(m[2]);
+    if (port === null) return { kind: "control" };
     return {
       kind: "tunnel",
-      target: { machineId: m[1], port: parseInt(m[2], 10), forwardPath: pathname },
+      target: { machineId: m[1], port, forwardPath: pathname },
     };
   }
 
@@ -46,16 +54,20 @@ export function resolveTunnelTarget(
   if (pathname === "/relay" || pathname === "/relay/") return { kind: "control" };
   const pm = pathname.match(PATH_TUNNEL_RE);
   if (pm) {
+    const port = parseValidPort(pm[2]);
+    if (port === null) return { kind: "none" };
     return {
       kind: "tunnel",
-      target: { machineId: pm[1], port: parseInt(pm[2], 10), forwardPath: pm[3] || "/" },
+      target: { machineId: pm[1], port, forwardPath: pm[3] || "/" },
     };
   }
   const cm = (cookieHeader || "").match(PATH_COOKIE_RE);
   if (cm) {
+    const port = parseValidPort(cm[2]);
+    if (port === null) return { kind: "none" };
     return {
       kind: "tunnel",
-      target: { machineId: cm[1], port: parseInt(cm[2], 10), forwardPath: pathname },
+      target: { machineId: cm[1], port, forwardPath: pathname },
     };
   }
   return { kind: "none" };

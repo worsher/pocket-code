@@ -355,7 +355,14 @@ export function handleRelayInbound(
       }
       state.role = "app";
       relayLog(`App pair-request target=${msg.machineId || "<auto>"} device=${msg.deviceName}`);
-      forwardPairRequest(ws, msg.pairingCode, msg.deviceId, msg.deviceName, msg.machineId);
+      forwardPairRequest(
+        ws,
+        msg.pairingCode,
+        msg.deviceId,
+        msg.deviceName,
+        msg.machineId,
+        msg.pairRequestId
+      );
       return;
     }
 

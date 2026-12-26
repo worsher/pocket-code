@@ -112,4 +112,19 @@ describe("Daemon Pairing & Security", () => {
     
     expect(verifyDeviceToken(forgedToken)).toBeNull();
   });
+
+  it("should reject alg=none and non-HS256 device tokens", () => {
+    const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+    const payload = Buffer.from(
+      JSON.stringify({ deviceId: "hacker", deviceName: "Evil", machineId: MACHINE_ID })
+    ).toString("base64url");
+    expect(verifyDeviceToken(`${header}.${payload}.`)).toBeNull();
+
+    const hs384 = jwt.sign(
+      { deviceId: "hacker", deviceName: "Evil", machineId: MACHINE_ID },
+      "wrong-secret",
+      { algorithm: "HS384" }
+    );
+    expect(verifyDeviceToken(hs384)).toBeNull();
+  });
 });

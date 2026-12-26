@@ -3,12 +3,12 @@ import { WsTunnelHub } from "./wsTunnelHub.js";
 
 /** 最小浏览器侧 ws mock:可注册事件、记录 send/close */
 function mockBrowserWs() {
-  const listeners = new Map<string, Function[]>();
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
   return {
     readyState: 1,
     sent: [] as any[],
     closed: null as null | { code?: number; reason?: string },
-    on(ev: string, cb: Function) {
+    on(ev: string, cb: (...args: unknown[]) => void) {
       listeners.set(ev, [...(listeners.get(ev) || []), cb]);
     },
     emit(ev: string, ...args: any[]) {

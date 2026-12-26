@@ -164,7 +164,11 @@ export class ServerConnection {
   /** _reqId/callId → resolver(RPC 关联:tool-exec 与 file/sync 请求) */
   private resolvers = new Map<
     string,
-    { resolve: (result: unknown) => void; reject: (error: Error) => void }
+    {
+      resolve: (result: unknown) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
   /** P14:事件流游标(epoch 缺省 = 从未收过带序事件,init 不请求补发) */
   private cursor: { epoch?: string; lastSeq: number } = { lastSeq: 0 };
@@ -278,8 +282,14 @@ export class ServerConnection {
 
     ws.onmessage = (event: MessageEvent<any> | { data: string }) => {
       if (this.ws !== ws) return;
-      const data =
-        typeof event.data === "string" ? JSON.parse(event.data) : JSON.parse(event.data.toString());
+      let data: any;
+      try {
+        data =
+          typeof event.data === "string" ? JSON.parse(event.data) : JSON.parse(event.data.toString());
+      } catch (err) {
+        console.warn("[Conn] Ignoring malformed WS message:", err);
+        return;
+      }
       this.dispatch(data);
     };
 
@@ -361,7 +371,10 @@ export class ServerConnection {
   private rejectAllResolvers(message: string): void {
     const resolvers = [...this.resolvers.values()];
     this.resolvers.clear();
-    for (const resolver of resolvers) resolver.reject(new Error(message));
+    for (const resolver of resolvers) {
+      clearTimeout(resolver.timer);
+      resolver.reject(new Error(message));
+    }
   }
 
   /** Never emit the deprecated plaintext credential array from current clients. */
@@ -521,8 +534,9 @@ export class ServerConnection {
         data.type === "git-operation-result": {
         const resolver = data._reqId && this.resolvers.get(data._reqId);
         if (resolver) {
-          resolver.resolve(data);
+          clearTimeout(resolver.timer);
           this.resolvers.delete(data._reqId);
+          resolver.resolve(data);
         }
         return;
       }
@@ -530,8 +544,9 @@ export class ServerConnection {
       case data.type === "tool-result": {
         const resolver = data.callId && this.resolvers.get(data.callId);
         if (resolver) {
-          resolver.resolve(data.result);
+          clearTimeout(resolver.timer);
           this.resolvers.delete(data.callId);
+          resolver.resolve(data.result);
           return;
         }
         if (!this.admitSeq(data)) return;
@@ -542,8 +557,9 @@ export class ServerConnection {
         const correlationId = data._reqId ?? data.callId ?? data.turnId;
         const resolver = correlationId && this.resolvers.get(correlationId);
         if (resolver) {
-          resolver.reject(new Error(String(data.error ?? data.message ?? "Request failed")));
+          clearTimeout(resolver.timer);
           this.resolvers.delete(correlationId);
+          resolver.reject(new Error(String(data.error ?? data.message ?? "Request failed")));
           return;
         }
         // D-P14-6 分流:AgentEvent 形态({message})原样进事件流,不再被
@@ -620,17 +636,19 @@ export class ServerConnection {
         reject(new Error(`WebSocket not connected (${what})`));
         return;
       }
-      this.resolvers.set(key, {
-        resolve: resolve as (r: unknown) => void,
-        reject,
-      });
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.resolvers.has(key)) {
           this.resolvers.delete(key);
           reject(new Error(`${what} timed out`));
         }
       }, timeoutMs);
+      this.resolvers.set(key, {
+        resolve: resolve as (r: unknown) => void,
+        reject,
+        timer,
+      });
       if (!this.sendRaw(payload)) {
+        clearTimeout(timer);
         this.resolvers.delete(key);
         reject(new Error(`WebSocket send failed (${what})`));
       }

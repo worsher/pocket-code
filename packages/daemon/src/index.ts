@@ -17,7 +17,7 @@ loadEnv();
 import crypto from "crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "fs";
 import { join, resolve } from "path";
-import { homedir } from "os";
+import { homedir, hostname as osHostname } from "os";
 import { startTunnelClient, type TunnelClientHandle } from "@pocket-code/tunnel-client";
 import {
   generatePairingCode,
@@ -42,15 +42,7 @@ import { RequestCorrelationContext } from "./requestCorrelation.js";
 // ── Configuration ─────────────────────────────────────
 
 const RELAY_URL = process.env.RELAY_URL || "ws://localhost:3200";
-const MACHINE_NAME = process.env.MACHINE_NAME || hostname();
-
-function hostname(): string {
-  try {
-    return require("os").hostname();
-  } catch {
-    return "daemon";
-  }
-}
+const MACHINE_NAME = process.env.MACHINE_NAME || osHostname() || "daemon";
 
 // Machine ID: persisted per machine so it's stable across restarts
 const POCKET_HOME = resolve(process.env.POCKET_HOME || join(homedir(), ".pocket-code"));
@@ -198,9 +190,7 @@ function handleRelayMessage(msg: DaemonInboundType) {
   switch (msg.type) {
     // ── Pairing request from App ──────────────────
     case "pair-request": {
-      console.log(
-        `[Daemon] Pair request from device: ${msg.deviceName} (code: ${msg.pairingCode})`
-      );
+      console.log(`[Daemon] Pair request from device: ${msg.deviceName}`);
 
       const result = verifyPairingCode(msg.pairingCode, msg.deviceId, msg.deviceName, MACHINE_ID);
 
@@ -213,6 +203,7 @@ function handleRelayMessage(msg: DaemonInboundType) {
           machineName: MACHINE_NAME,
           publicKey: CREDENTIAL_KEY_PAIR.publicKey,
           keyId: CREDENTIAL_KEY_PAIR.keyId,
+          ...(msg.pairRequestId ? { pairRequestId: msg.pairRequestId } : {}),
         });
         console.log(`[Daemon] ✅ Device ${msg.deviceName} paired successfully!`);
 
@@ -224,6 +215,7 @@ function handleRelayMessage(msg: DaemonInboundType) {
           type: "pair-response",
           success: false,
           error: result.error,
+          ...(msg.pairRequestId ? { pairRequestId: msg.pairRequestId } : {}),
         });
         console.log(`[Daemon] ❌ Pairing failed: ${result.error}`);
       }
@@ -270,6 +262,7 @@ function handleRelayMessage(msg: DaemonInboundType) {
         };
 
         const sendFn = (data: ServerOutboundType) => {
+          newEntry.lastActivity = Date.now();
           const correlatedRequestId = requestCorrelation.current(newEntry.lastRequestId);
           connection.send({
             type: TERMINAL_CONTROL_RESPONSES.has(data.type) ? "forward-response" : "forward-stream",

@@ -142,7 +142,7 @@ describe("Relay Routing & Discovery", () => {
 
     expect(pairForwarded).toBe(false);
     expect((daemonWs as unknown as MockWebSocket).sent).toHaveLength(0);
-    expect((appWs as unknown as MockWebSocket).sent.at(-1)).toEqual({
+    expect((appWs as unknown as MockWebSocket).sent.at(-1)).toMatchObject({
       type: "pair-response",
       success: false,
       error: "Daemon m_closed_pair is not online.",
@@ -186,5 +186,62 @@ describe("Relay Routing & Discovery", () => {
     cleanupStaleDaemons();
     expect(getOnlineMachines().some(m => m.machineId === "m_stale")).toBe(false);
     expect((daemonWs as unknown as MockWebSocket).closeCalled).toBe(true);
+  });
+
+  it("matches concurrent pair responses by pairRequestId instead of FIFO order", () => {
+    const daemonWs = new MockWebSocket() as unknown as WebSocket;
+    registerDaemon(daemonWs, "m_pair", "PairMac");
+    const app1 = new MockWebSocket();
+    const app2 = new MockWebSocket();
+
+    expect(
+      forwardPairRequest(app1 as unknown as WebSocket, "AAAA2222", "d1", "Phone1", "m_pair", "pr_1")
+    ).toBe(true);
+    expect(
+      forwardPairRequest(app2 as unknown as WebSocket, "BBBB3333", "d2", "Phone2", "m_pair", "pr_2")
+    ).toBe(true);
+
+    // Out-of-order response for pr_2 MUST go to app2, never app1.
+    expect(
+      forwardPairResponse("m_pair", {
+        type: "pair-response",
+        success: true,
+        token: "tok_2",
+        machineId: "m_pair",
+        machineName: "PairMac",
+        pairRequestId: "pr_2",
+      })
+    ).toBe(true);
+    expect(app1.sent).toHaveLength(0);
+    expect(app2.sent).toHaveLength(1);
+    expect(app2.sent[0].token).toBe("tok_2");
+
+    // Unknown pairRequestId must be dropped rather than misdelivered to app1.
+    expect(
+      forwardPairResponse("m_pair", {
+        type: "pair-response",
+        success: true,
+        token: "tok_orphan",
+        machineId: "m_pair",
+        machineName: "PairMac",
+        pairRequestId: "pr_missing",
+      })
+    ).toBe(false);
+    expect(app1.sent).toHaveLength(0);
+
+    // Now pr_1 arrives for app1.
+    expect(
+      forwardPairResponse("m_pair", {
+        type: "pair-response",
+        success: true,
+        token: "tok_1",
+        machineId: "m_pair",
+        machineName: "PairMac",
+        pairRequestId: "pr_1",
+      })
+    ).toBe(true);
+    expect(app1.sent[0].token).toBe("tok_1");
+
+    unregisterDaemon(daemonWs);
   });
 });

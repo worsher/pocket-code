@@ -111,9 +111,8 @@ describe("ServerConnection", () => {
 
   it("notifies once on intentional disconnect before clearing turn-correlation capability", () => {
     const capabilitiesAtDisconnect: boolean[] = [];
-    let conn!: ServerConnection;
     const disconnected = vi.fn(() => capabilitiesAtDisconnect.push(conn.supportsTurnCorrelation));
-    conn = new ServerConnection(makeConfig(), makeHandlers({ onDisconnected: disconnected }));
+    const conn = new ServerConnection(makeConfig(), makeHandlers({ onDisconnected: disconnected }));
     conn.connect();
     const ws = FakeWebSocket.instances[0];
     ws.open();
@@ -1183,5 +1182,32 @@ describe("ServerConnection", () => {
       relay.updateToken("tok_1", "m_1");
       expect(persist).toHaveBeenCalledWith("tok_1", "m_1");
     });
+  });
+
+  it("ignores malformed JSON frames and clears RPC timers on resolve/disconnect", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const conn = new ServerConnection(makeConfig(), makeHandlers());
+    conn.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+
+    // Malformed JSON must not throw.
+    expect(() => ws.onmessage?.({ data: "{not-json" })).not.toThrow();
+    expect(warnSpy).toHaveBeenCalled();
+
+    const p1 = conn.listFiles(".");
+    const req1 = JSON.parse(ws.sent.at(-1)!);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    ws.receive({ type: "file-list", _reqId: req1._reqId, files: [] });
+    await expect(p1).resolves.toMatchObject({ type: "file-list" });
+    expect(vi.getTimerCount()).toBe(0);
+
+    const p2 = conn.listFiles(".");
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    conn.disconnect();
+    await expect(p2).rejects.toThrow("WebSocket disconnected");
+    expect(vi.getTimerCount()).toBe(0);
+    warnSpy.mockRestore();
   });
 });

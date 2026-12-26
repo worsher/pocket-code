@@ -215,4 +215,46 @@ describe("RelayClient", () => {
     });
     await assertion;
   });
+
+  it("deduplicates concurrent getOnlineMachines and rejects concurrent pairDevice", async () => {
+    vi.useFakeTimers();
+    const client = makeClient("wss://aigc.zj.cn/relay", "");
+    client.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.readyState = FakeWebSocket.OPEN;
+
+    const p1 = client.getOnlineMachines();
+    const p2 = client.getOnlineMachines();
+    expect(p1).toBe(p2);
+    expect(socket.sent.filter((s) => JSON.parse(s).type === "list-machines")).toHaveLength(1);
+    socket.onmessage?.({
+      data: JSON.stringify({ type: "machines-list", machines: [{ machineId: "m_1", machineName: "Mac", online: true }] }),
+    });
+    await expect(p1).resolves.toHaveLength(1);
+
+    const pair1 = client.pairDevice("ABCD2345");
+    await expect(client.pairDevice("WXYZ6789")).rejects.toThrow("already in progress");
+    const sentPair = JSON.parse(socket.sent.at(-1)!);
+    expect(typeof sentPair.pairRequestId).toBe("string");
+    // Mismatched pairRequestId is ignored.
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "pair-response",
+        success: false,
+        error: "stale",
+        pairRequestId: "wrong-id",
+      }),
+    });
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "pair-response",
+        success: true,
+        token: "tok_ok",
+        machineId: "m_1",
+        machineName: "Mac",
+        pairRequestId: sentPair.pairRequestId,
+      }),
+    });
+    await expect(pair1).resolves.toMatchObject({ success: true, token: "tok_ok" });
+  });
 });

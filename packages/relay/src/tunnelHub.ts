@@ -66,7 +66,12 @@ export class TunnelHub {
     return t;
   }
 
-  onResponse(tunnelId: string, status: number, headers: Record<string, string>, senderMachineId?: string): void {
+  onResponse(
+    tunnelId: string,
+    status: number,
+    headers: Record<string, string | string[]>,
+    senderMachineId?: string
+  ): void {
     const t = this.owned(tunnelId, senderMachineId);
     if (!t || t.responded) return;
     t.responded = true;
@@ -107,6 +112,11 @@ export class TunnelHub {
     } catch {
       /* ignore */
     }
+  }
+
+  /** Drop a pending tunnel when the client response closes early. */
+  cancel(tunnelId: string): void {
+    this.tunnels.delete(tunnelId);
   }
 
   /** 中止某台 daemon 的全部挂起隧道(该 daemon 掉线时)。 */

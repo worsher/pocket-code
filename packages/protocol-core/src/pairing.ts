@@ -13,6 +13,8 @@ export const PairRequest = z.object({
   deviceName: z.string().min(1).max(64),
   /** Target machine (required when multiple daemons are online) */
   machineId: z.string().min(1).max(128).optional(),
+  /** Optional correlation id for concurrent pairing requests. */
+  pairRequestId: z.string().min(1).max(128).optional(),
 });
 
 export type PairRequestType = z.infer<typeof PairRequest>;
@@ -28,12 +30,16 @@ export const PairResponseSuccess = z.object({
   /** Daemon credential-encryption key (optional for rolling upgrades). */
   publicKey: z.string().min(1).max(128).optional(),
   keyId: z.string().min(1).max(128).optional(),
+  /** Optional correlation id echoed from PairRequest. */
+  pairRequestId: z.string().min(1).max(128).optional(),
 });
 
 export const PairResponseError = z.object({
   type: z.literal("pair-response"),
   success: z.literal(false),
   error: z.string(),
+  /** Optional correlation id echoed from PairRequest. */
+  pairRequestId: z.string().min(1).max(128).optional(),
 });
 
 export const PairResponse = z.discriminatedUnion("success", [

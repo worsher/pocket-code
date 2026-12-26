@@ -136,7 +136,7 @@ function issueDeviceToken(
   return jwt.sign(
     { deviceId, deviceName, machineId },
     DAEMON_SECRET,
-    { expiresIn: "365d" }
+    { algorithm: "HS256", expiresIn: "365d" }
   );
 }
 
@@ -147,7 +147,9 @@ export function verifyDeviceToken(
   token: string
 ): DeviceTokenPayload | null {
   try {
-    const payload = jwt.verify(token, DAEMON_SECRET) as DeviceTokenPayload;
+    const payload = jwt.verify(token, DAEMON_SECRET, {
+      algorithms: ["HS256"],
+    }) as DeviceTokenPayload;
 
     // Check if the device has been revoked
     if (!isDeviceAuthorized(payload.deviceId)) {

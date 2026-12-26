@@ -2,6 +2,7 @@
 // Manages daemon connections, routes messages between App and Daemon,
 // and forwards pairing requests/responses.
 
+import crypto from "crypto";
 import { WebSocket } from "ws";
 import { relayLog } from "./log.js";
 
@@ -18,6 +19,7 @@ interface DaemonConnection {
 
 interface PendingPairRequest {
   appSocket: WebSocket;
+  pairRequestId: string;
   requestedAt: number;
 }
 
@@ -185,8 +187,10 @@ export function forwardPairRequest(
   pairingCode: string,
   deviceId: string,
   deviceName: string,
-  machineId?: string
+  machineId?: string,
+  pairRequestId?: string
 ): boolean {
+  const correlationId = pairRequestId ?? crypto.randomUUID();
   let targetDaemon: DaemonConnection | undefined;
 
   if (machineId) {
@@ -199,6 +203,7 @@ export function forwardPairRequest(
       type: "pair-response",
       success: false,
       error: "No daemon is currently online.",
+      pairRequestId: correlationId,
     });
     return false;
   } else {
@@ -208,6 +213,7 @@ export function forwardPairRequest(
       success: false,
       error:
         "Multiple daemons are online. Please specify a machineId. Use list-machines to see available daemons.",
+      pairRequestId: correlationId,
     });
     return false;
   }
@@ -218,6 +224,7 @@ export function forwardPairRequest(
       type: "pair-response",
       success: false,
       error: `Daemon ${machineId} is not online.`,
+      pairRequestId: correlationId,
     });
     return false;
   }
@@ -228,6 +235,7 @@ export function forwardPairRequest(
     pairingCode,
     deviceId,
     deviceName,
+    pairRequestId: correlationId,
   });
   if (!forwarded) {
     relayLog(`Pair request rejected: daemon ${targetDaemon.machineId} socket is not open`);
@@ -235,6 +243,7 @@ export function forwardPairRequest(
       type: "pair-response",
       success: false,
       error: `Daemon ${targetDaemon.machineId} is not online.`,
+      pairRequestId: correlationId,
     });
     return false;
   }
@@ -243,7 +252,7 @@ export function forwardPairRequest(
 
   // Track this pending pair request so we can route the response back
   const pending = pendingPairs.get(targetDaemon.machineId) || [];
-  pending.push({ appSocket, requestedAt: Date.now() });
+  pending.push({ appSocket, pairRequestId: correlationId, requestedAt: Date.now() });
   pendingPairs.set(targetDaemon.machineId, pending);
 
   return true;
@@ -259,8 +268,26 @@ export function forwardPairResponse(machineId: string, response: unknown): boole
     return false;
   }
 
-  // Pop the oldest pending request (FIFO)
-  const request = pending.shift()!;
+  const respPairRequestId =
+    response &&
+    typeof response === "object" &&
+    typeof (response as { pairRequestId?: unknown }).pairRequestId === "string"
+      ? (response as { pairRequestId: string }).pairRequestId
+      : undefined;
+
+  let request: PendingPairRequest | undefined;
+  if (respPairRequestId) {
+    const idx = pending.findIndex((p) => p.pairRequestId === respPairRequestId);
+    if (idx === -1) {
+      relayLog(`Dropped unmatched pair-response for daemon ${machineId}`);
+      return false;
+    }
+    request = pending.splice(idx, 1)[0];
+  } else {
+    // Legacy daemon fallback without pairRequestId.
+    request = pending.shift();
+  }
+  if (!request) return false;
   if (pending.length === 0) {
     pendingPairs.delete(machineId);
   }
