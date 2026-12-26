@@ -535,6 +535,8 @@ export class ServerConnection {
         data.type === "sync-manifest" ||
         data.type === "sync-file-content" ||
         data.type === "sync-push-result" ||
+        data.type === "sessions-list" ||
+        data.type === "session-deleted" ||
         data.type === "workspace-import-result" ||
         data.type === "workspace-writer-released" ||
         data.type === "workspace-source-status" ||
@@ -768,6 +770,40 @@ export class ServerConnection {
       reqId,
       10_000,
       "Adopt CLI session"
+    );
+  }
+
+  listSessions(
+    projectId?: string,
+    limit?: number
+  ): Promise<{
+    type: "sessions-list";
+    sessions: Array<Record<string, unknown>>;
+    _reqId?: string;
+  }> {
+    const reqId = `ls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      {
+        type: "list-sessions",
+        ...(projectId ? { projectId } : {}),
+        ...(limit ? { limit } : {}),
+        _reqId: reqId,
+      },
+      reqId,
+      10_000,
+      "List sessions"
+    );
+  }
+
+  deleteSession(
+    sessionId: string
+  ): Promise<{ type: "session-deleted"; sessionId: string; success: boolean; _reqId?: string }> {
+    const reqId = `ds_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      { type: "delete-session", sessionId, _reqId: reqId },
+      reqId,
+      10_000,
+      "Delete session"
     );
   }
 

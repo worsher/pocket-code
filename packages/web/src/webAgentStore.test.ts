@@ -237,4 +237,65 @@ describe("WebAgentStore", () => {
     expect(store.getState().goal).toBeNull();
     expect(store.getState().activeCliSession).toBeNull();
   });
+
+  it("captures workspaceCatalog and supports loading, switching, and deleting sessions/projects", async () => {
+    const patches: Partial<WebSettings>[] = [];
+    const store = new WebAgentStore(SETTINGS, (p) => patches.push(p));
+    store.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.receive({
+      type: "session",
+      sessionId: "s_active",
+      projectId: "11111111-1111-4111-8111-111111111111",
+      workspaceProtocolVersion: 2,
+      workspaceCatalog: [
+        {
+          projectId: "11111111-1111-4111-8111-111111111111",
+          displayName: "Demo Repo",
+          replicaId: "22222222-2222-4222-8222-222222222222",
+          workspaceGeneration: 1,
+          authorityId: "33333333-3333-4333-8333-333333333333",
+          replicaKind: "dev-binding",
+          updatedAt: 1000,
+        },
+      ],
+    });
+    expect(store.getState().workspaceCatalog).toHaveLength(1);
+    expect(store.getState().workspaceCatalog[0].displayName).toBe("Demo Repo");
+
+    const pList = store.loadSessions("11111111-1111-4111-8111-111111111111");
+    const listReq = JSON.parse(ws.sent.at(-1)!);
+    ws.receive({
+      type: "sessions-list",
+      _reqId: listReq._reqId,
+      sessions: [
+        {
+          sessionId: "s_old",
+          projectId: "11111111-1111-4111-8111-111111111111",
+          title: "Old turn",
+          modelKey: "claude-code",
+          updatedAt: 500,
+          messages: [{}, {}],
+        },
+      ],
+    });
+    await pList;
+    expect(store.getState().sessions).toHaveLength(1);
+    expect(store.getState().sessions[0].messageCount).toBe(2);
+
+    const pDel = store.deleteSession("s_old");
+    const delReq = JSON.parse(ws.sent.at(-1)!);
+    ws.receive({ type: "session-deleted", sessionId: "s_old", success: true, _reqId: delReq._reqId });
+    await pDel;
+    expect(store.getState().sessions).toHaveLength(0);
+
+    store.switchSession("s_other", "11111111-1111-4111-8111-111111111111");
+    expect(store.getState().sessionId).toBe("s_other");
+    expect(patches.some((p) => p.sessionId === "s_other")).toBe(true);
+
+    store.switchProject("44444444-4444-4444-8444-444444444444");
+    expect(store.getState().projectId).toBe("44444444-4444-4444-8444-444444444444");
+    expect(store.getState().sessionId).toBeNull();
+  });
 });

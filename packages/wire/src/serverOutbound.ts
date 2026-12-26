@@ -137,12 +137,14 @@ export const WorkspaceWriterReleasedMsg = z.object({
 export const SessionsListMsg = z.object({
   type: z.literal("sessions-list"),
   sessions: z.array(z.record(z.unknown())),
+  _reqId: z.string().optional(),
 });
 
 export const SessionDeletedMsg = z.object({
   type: z.literal("session-deleted"),
   sessionId: z.string(),
   success: z.boolean(),
+  _reqId: z.string().optional(),
 });
 
 export const ProjectWorkspaceDeletedMsg = z.object({

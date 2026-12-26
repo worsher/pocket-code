@@ -1639,7 +1639,8 @@ export function createMessageHandler(
             send({
               type: "sessions-list",
               sessions: userSessions as unknown as Record<string, unknown>[],
-            });
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
             break;
           }
 
@@ -1655,6 +1656,7 @@ export function createMessageHandler(
                 type: "session-deleted",
                 sessionId: targetSessionId,
                 success: false,
+                ...(msg._reqId ? { _reqId: msg._reqId } : {}),
               } satisfies ServerOutboundType);
               break;
             }
@@ -1688,6 +1690,7 @@ export function createMessageHandler(
               type: "session-deleted",
               sessionId: targetSessionId,
               success: deleted,
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
             break;
           }

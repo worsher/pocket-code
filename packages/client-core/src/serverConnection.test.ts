@@ -1322,4 +1322,35 @@ describe("ServerConnection", () => {
       applied: 1,
     });
   });
+
+  it("supports listSessions and deleteSession RPC correlation", async () => {
+    vi.useFakeTimers();
+    const conn = new ServerConnection(makeConfig(), makeHandlers());
+    conn.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+
+    const pList = conn.listSessions("proj_1", 20);
+    const listReq = JSON.parse(ws.sent.at(-1)!);
+    expect(listReq).toMatchObject({ type: "list-sessions", projectId: "proj_1", limit: 20 });
+    ws.receive({
+      type: "sessions-list",
+      _reqId: listReq._reqId,
+      sessions: [{ sessionId: "s_1", title: "Hello", updatedAt: 100 }],
+    });
+    await expect(pList).resolves.toMatchObject({
+      sessions: [expect.objectContaining({ sessionId: "s_1" })],
+    });
+
+    const pDel = conn.deleteSession("s_1");
+    const delReq = JSON.parse(ws.sent.at(-1)!);
+    expect(delReq).toMatchObject({ type: "delete-session", sessionId: "s_1" });
+    ws.receive({
+      type: "session-deleted",
+      sessionId: "s_1",
+      success: true,
+      _reqId: delReq._reqId,
+    });
+    await expect(pDel).resolves.toMatchObject({ sessionId: "s_1", success: true });
+  });
 });

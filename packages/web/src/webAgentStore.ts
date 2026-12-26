@@ -16,6 +16,7 @@ import type {
   AgentEventType,
   ApprovalDecisionType,
   ApprovalPolicyModeType,
+  WorkspaceProjectCatalogEntryType,
 } from "@pocket-code/wire";
 import { notifyIfHidden } from "./webNotifications";
 import type { WebSettings } from "./webStorage";
@@ -67,12 +68,26 @@ export interface UsageSnapshot {
   outputTokens: number;
 }
 
+export interface ServerSessionSummary {
+  sessionId: string;
+  projectId: string;
+  title: string;
+  modelKey: string;
+  updatedAt: number;
+  messageCount: number;
+}
+
 export interface AgentState {
   messages: Message[];
   phase: StreamingPhase;
   connected: boolean;
   authError: string | null;
   sessionId: string | null;
+  projectId: string | null;
+  workspaceCatalog: WorkspaceProjectCatalogEntryType[];
+  sessions: ServerSessionSummary[];
+  sessionsLoading: boolean;
+  sessionsError: string | null;
   model: string;
   approvalMode: ApprovalPolicyModeType;
   pendingApprovals: PendingApproval[];
@@ -110,6 +125,11 @@ export class WebAgentStore {
       connected: false,
       authError: null,
       sessionId: settings.sessionId ?? null,
+      projectId: settings.projectId ?? null,
+      workspaceCatalog: [],
+      sessions: [],
+      sessionsLoading: false,
+      sessionsError: null,
       model: settings.model || "claude-code",
       approvalMode: settings.approvalMode || "safe",
       pendingApprovals: [],
@@ -140,6 +160,8 @@ export class WebAgentStore {
       getAuthToken: () => this.settings.authToken,
       getDeviceId: () => this.settings.deviceId,
       buildInitPayload: () => ({
+        workspaceProtocolVersion: 2,
+        ...(this.state.projectId ? { projectId: this.state.projectId } : {}),
         ...(this.state.sessionId ? { sessionId: this.state.sessionId } : {}),
         model: this.state.model,
         approvalMode: this.state.approvalMode,
@@ -158,9 +180,18 @@ export class WebAgentStore {
       onAuth: (token) => {
         this.persistSettings({ authToken: token });
       },
-      onSession: (sessionId) => {
-        this.setState({ sessionId, actionError: null });
-        this.persistSettings({ sessionId });
+      onSession: (sessionId, workspaceScope, workspaceCatalog) => {
+        const nextProjectId = workspaceScope?.projectId ?? this.state.projectId;
+        this.setState({
+          sessionId,
+          projectId: nextProjectId,
+          ...(workspaceCatalog ? { workspaceCatalog } : {}),
+          actionError: null,
+        });
+        this.persistSettings({
+          sessionId,
+          ...(nextProjectId ? { projectId: nextProjectId } : {}),
+        });
       },
       onSessionReady: () => this.setState({ connected: true, authError: null }),
       onConnected: () => this.setState({ connected: false, authError: null }),
@@ -395,6 +426,112 @@ export class WebAgentStore {
   setNotificationsEnabled(enabled: boolean): void {
     this.setState({ notificationsEnabled: enabled });
     this.persistSettings({ notificationsEnabled: enabled });
+  }
+
+  async loadSessions(projectId?: string): Promise<void> {
+    this.setState({ sessionsLoading: true, sessionsError: null });
+    try {
+      const resp = await this.conn.listSessions(projectId ?? this.state.projectId ?? undefined);
+      const parsed: ServerSessionSummary[] = (resp.sessions ?? []).map((raw) => {
+        const msgs = raw.messages;
+        return {
+          sessionId: String(raw.sessionId ?? raw.session_id ?? ""),
+          projectId: String(raw.projectId ?? raw.project_id ?? ""),
+          title: String(raw.title ?? "未命名会话"),
+          modelKey: String(raw.modelKey ?? raw.model_key ?? ""),
+          updatedAt: Number(raw.updatedAt ?? raw.updated_at ?? 0),
+          messageCount: Array.isArray(msgs) ? msgs.length : 0,
+        };
+      }).filter((s) => Boolean(s.sessionId));
+      parsed.sort((a, b) => b.updatedAt - a.updatedAt);
+      this.setState({ sessions: parsed, sessionsLoading: false });
+    } catch (err) {
+      this.setState({
+        sessionsLoading: false,
+        sessionsError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  switchSession(sessionId: string, projectId?: string): void {
+    const nextProjectId = projectId || this.state.projectId;
+    this.toolCallMeta.clear();
+    this.conn.disconnect();
+    this.conn.resetSessionCursor();
+    this.persistSettings({
+      sessionId,
+      ...(nextProjectId ? { projectId: nextProjectId } : {}),
+    });
+    this.setState({
+      messages: [],
+      phase: "idle",
+      sessionId,
+      projectId: nextProjectId,
+      pendingApprovals: [],
+      changedFiles: {},
+      goal: null,
+      stopReason: null,
+      actionError: null,
+    });
+    this.conn.connect();
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    try {
+      const resp = await this.conn.deleteSession(sessionId);
+      if (!resp.success) {
+        this.setState({ actionError: "删除会话失败（可能不存在或无权限）" });
+        return;
+      }
+      this.setState({
+        sessions: this.state.sessions.filter((s) => s.sessionId !== sessionId),
+      });
+      if (this.state.sessionId === sessionId) {
+        this.startNewSession();
+      }
+    } catch (err) {
+      this.setState({
+        actionError: `删除会话失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  }
+
+  switchProject(projectId: string): void {
+    this.toolCallMeta.clear();
+    this.conn.disconnect();
+    this.conn.resetSessionCursor();
+    this.persistSettings({ projectId, sessionId: undefined });
+    this.setState({
+      messages: [],
+      phase: "idle",
+      sessionId: null,
+      projectId,
+      pendingApprovals: [],
+      changedFiles: {},
+      goal: null,
+      stopReason: null,
+      activeCliSession: null,
+      lastUsage: null,
+      previewUrl: null,
+      sessions: [],
+      actionError: null,
+    });
+    this.conn.connect();
+  }
+
+  async bindLinkedProject(path: string, displayName?: string): Promise<void> {
+    const trimmed = path.trim();
+    if (!trimmed) throw new Error("请输入开发机项目绝对路径");
+    const resp = await this.conn.bindLinkedWorkspace({
+      projectId: globalThis.crypto.randomUUID(),
+      path: trimmed,
+      ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+    });
+    if (resp.status === "imported" && resp.project) {
+      this.switchProject(resp.project.projectId);
+      return;
+    }
+    throw new Error(resp.error || `绑定状态: ${resp.status}`);
   }
 
   private handleAgentEvent(ev: AgentEventType): void {

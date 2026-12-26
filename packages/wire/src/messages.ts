@@ -133,11 +133,13 @@ export const ListSessionsMessage = z.object({
     .optional()
     .nullable()
     .transform((v) => v ?? undefined),
+  _reqId: optStr(128),
 });
 
 export const DeleteSessionMessage = z.object({
   type: z.literal("delete-session"),
   sessionId: z.string().min(1).max(128),
+  _reqId: optStr(128),
 });
 
 export const DeleteProjectWorkspaceMessage = z.object({

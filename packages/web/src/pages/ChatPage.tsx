@@ -7,6 +7,7 @@ import { WEB_MODEL_OPTIONS, type WebAgentStore } from "../webAgentStore";
 import MarkdownView from "../components/MarkdownView";
 import ApprovalCard from "../components/ApprovalCard";
 import CliSessionsModal from "../components/CliSessionsModal";
+import WorkspaceModal from "../components/WorkspaceModal";
 
 const PHASE_LABEL: Record<string, string> = {
   connecting: "连接中…",
@@ -46,6 +47,7 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
   const [input, setInput] = useState("");
   const [images, setImages] = useState<ImageAttachment[]>([]);
   const [cliModalOpen, setCliModalOpen] = useState(false);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [listening, setListening] = useState(false);
 
@@ -187,6 +189,21 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
           onClick={() => setCliModalOpen(true)}
         >
           {state.activeCliSession ? `CLI: ${state.activeCliSession.provider}` : "接管 CLI"}
+        </button>
+
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={!state.connected}
+          onClick={() => setWorkspaceModalOpen(true)}
+        >
+          项目 / 会话
+          {state.projectId
+            ? `: ${
+                state.workspaceCatalog.find((p) => p.projectId === state.projectId)?.displayName ||
+                state.projectId.slice(0, 8)
+              }`
+            : ""}
         </button>
 
         <button
@@ -359,6 +376,9 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
       </div>
 
       {cliModalOpen && <CliSessionsModal store={store} onClose={() => setCliModalOpen(false)} />}
+      {workspaceModalOpen && (
+        <WorkspaceModal store={store} onClose={() => setWorkspaceModalOpen(false)} />
+      )}
     </div>
   );
 }
