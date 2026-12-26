@@ -1,0 +1,39 @@
+Pocket Code
+Copyright (c) Pocket Code Contributors
+
+Licensed under the MIT License (see LICENSE for full text).
+
+========================================================================
+Third-Party Software Notices
+========================================================================
+
+Pocket Code builds upon open-source libraries including (but not limited
+to) the following projects. Please refer to each package's LICENSE file
+in the installed dependency tree for exact terms and copyright notices.
+
+- React / React DOM (MIT License) — https://react.dev
+- Expo / React Native (MIT License) — https://expo.dev
+- esbuild / esbuild-wasm (MIT License) — https://esbuild.github.io
+- TweetNaCl.js (Unlicense / Public Domain) — https://tweetnacl.js.org
+- ws (MIT License) — https://github.com/websockets/ws
+- Zod (MIT License) — https://zod.dev
+- Vite (MIT License) — https://vitejs.dev
+- Vitest (MIT License) — https://vitest.dev
+- TypeScript (Apache-2.0 License) — https://www.typescriptlang.org
+- sql.js (MIT License) — https://sql.js.org
+- jsonwebtoken (MIT License) — https://github.com/auth0/node-jsonwebtoken
+
+========================================================================
+Trademark & BYO-CLI Non-Affiliation Notice
+========================================================================
+
+Pocket Code is an independent open-source project and is NOT affiliated
+with, endorsed by, or sponsored by Anthropic, OpenAI, or Google.
+
+- "Claude" and "Claude Code" are trademarks of Anthropic, PBC.
+- "OpenAI" and "Codex" are trademarks of OpenAI, Inc.
+- "Google" and "Gemini" are trademarks of Google LLC.
+
+Pocket Code does NOT bundle, modify, redistribute, or extract credentials
+from any vendor CLI binary or OAuth credential store. In BYO-CLI mode,
+it acts strictly as a local process bridge on the user's own machine.
