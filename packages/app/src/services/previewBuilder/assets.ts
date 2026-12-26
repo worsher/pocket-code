@@ -13,7 +13,9 @@ export async function ensureBuilderAssets(): Promise<{ htmlUri: string; dirUri: 
 
   if (!html.exists || !wasm.exists) {
     const [htmlAsset, wasmAsset] = await Promise.all([
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       Asset.fromModule(require("../../../assets/preview-builder/builder.html")).downloadAsync(),
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       Asset.fromModule(require("../../../assets/preview-builder/esbuild.wasm")).downloadAsync(),
     ]);
     if (!htmlAsset.localUri || !wasmAsset.localUri) throw new Error("构建器初始化失败");

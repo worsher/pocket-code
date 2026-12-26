@@ -46,7 +46,7 @@ import { getKeyboardVerticalOffset } from "./src/utils/keyboardLayout";
 
 function MainScreen() {
   const insets = useSafeAreaInsets();
-  const [currentModel, setCurrentModel] = useState("deepseek-v3");
+  const [currentModel, setCurrentModel] = useState(DEFAULT_SETTINGS.defaultModel);
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showSessionDrawer, setShowSessionDrawer] = useState(false);
@@ -673,7 +673,8 @@ function MainScreen() {
         >
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Select Model</Text>
-            {AVAILABLE_MODELS.map((m) => (
+            {AVAILABLE_MODELS.filter((m) => !isGeek || (!m.cloudOnly && m.key !== "auto")).map(
+              (m) => (
               <TouchableOpacity
                 key={m.key}
                 style={[styles.modelOption, m.key === currentModel && styles.modelOptionActive]}

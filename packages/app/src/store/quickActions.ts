@@ -28,7 +28,7 @@ export async function loadQuickActions(projectId: string): Promise<CustomAction[
       const actions: CustomAction[] = JSON.parse(raw);
       return actions.sort((a, b) => a.order - b.order);
     }
-  } catch { }
+  } catch { /* ignore corrupted storage */ }
   return [...DEFAULT_ACTIONS];
 }
 

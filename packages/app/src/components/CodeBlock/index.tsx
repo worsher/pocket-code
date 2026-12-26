@@ -68,7 +68,7 @@ export default function CodeBlock({ code, language, nodeKey }: CodeBlockProps) {
         </TouchableOpacity>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        {/* @ts-ignore — children prop exists at runtime but missing from type defs */}
+        {/* @ts-expect-error — children prop exists at runtime but missing from type defs */}
         <CodeHighlighter
           hljsStyle={atomOneDarkReasonable as any}
           language={language || "plaintext"}

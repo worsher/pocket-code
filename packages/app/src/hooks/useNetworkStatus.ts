@@ -23,12 +23,14 @@ export function useNetworkStatus() {
   });
 
   const onlineCallbacksRef = useRef<Array<() => void>>([]);
+  const isOnlineRef = useRef(true);
 
   useEffect(() => {
     const unsubscribe = NetInfo.addEventListener((state: NetInfoState) => {
       const isOnline = !!(state.isConnected && state.isInternetReachable !== false);
       const isWifi = state.type === "wifi";
-      const prevOnline = status.isOnline;
+      const prevOnline = isOnlineRef.current;
+      isOnlineRef.current = isOnline;
 
       setStatus({
         isOnline,
@@ -39,7 +41,11 @@ export function useNetworkStatus() {
       // Fire callbacks when transitioning from offline to online
       if (!prevOnline && isOnline) {
         for (const cb of onlineCallbacksRef.current) {
-          try { cb(); } catch {}
+          try {
+            cb();
+          } catch {
+            /* ignore callback error */
+          }
         }
       }
     });

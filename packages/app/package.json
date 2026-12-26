@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@pocket-code/agent-core": "workspace:*",
+    "@pocket-code/client-core": "workspace:*",
+    "@pocket-code/wire": "workspace:*",
     "@pocket-code/workspace-core": "workspace:*",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@react-native-community/netinfo": "^11.4.1",
@@ -43,8 +45,6 @@
     "react-native-webview": "^13.16.1"
   },
   "devDependencies": {
-    "@pocket-code/client-core": "workspace:*",
-    "@pocket-code/wire": "workspace:*",
     "@types/react": "~19.1.0",
     "esbuild-wasm": "0.28.1",
     "typescript": "~5.9.2",

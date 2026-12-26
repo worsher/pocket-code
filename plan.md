@@ -1,85 +1,45 @@
 # Pocket Code — 项目现状与路线图
 
-> 本文件是项目的**现状索引**。架构与决策的单一真相源是
-> `docs/superpowers/specs/2026-06-02-pocket-code-重构设计.md`（下称"重构设计"），
-> 各阶段的详细设计在 `docs/superpowers/specs/`、实现计划在 `docs/superpowers/plans/`。
-> （2026-07-06 重写：原文件描述的是重构前的"App→云端 Server"架构，已过时。）
+> 本文件是项目的**现状索引**。定位已明确为：**个人自用 · 极客自托管 · 后期开源**。
+> 详细历史设计与实施记录见 `docs/superpowers/specs/` 与 `docs/superpowers/plans/`。
 
 ## 一句话定位
 
-个人编程代理：手机为主控端，通过配对的开发机跑 agent（claude-code 等 CLI）与 dev server，
-改代码、真正跑起来、在手机上直接看到运行效果。代码同步零污染（git 影子快照），远程经中继不暴露端口。
+个人远程 AI 编程工作台：手机 / Web 浏览器为主控端，通过自建 VPS Relay 连接个人开发机 Daemon，
+主力托管本机官方 AI CLI（`claude-code` / `codex` / `gemini-cli`），附带轻量同构 `agent-core`
+（纯 API BYOK + 离线 Geek 应急），并通过 **Git 影子快照**（`refs/pocket-code/worktree`）与
+**HTTP/WS(HMR) 反向隧道**实现零污染代码同步与实时预览。
 
-## 当前架构（模式 A：配对开发机，主力路径）
+## 已完成里程碑
 
-```
-┌─ 手机 App (React Native/Expo) ─────────────┐
-│ Chat/Diff/Terminal/Files/Preview            │
-│ 只消费归一化 AgentEvent 流(wire 单一契约)     │
-│ useAgent(组合层) ← chatReducer(纯函数)       │
-│                 ← ServerConnection(传输层)   │
-└──── LAN 直连 ws ──┬── 或 Relay 中继 ────────┘
-                    │       │
-                    │  ┌────▼─────────────┐
-                    │  │ Relay (VPS 公网)   │ 纯转发+HTTP/WS 隧道
-                    │  │ 强制 RELAY_SECRET  │ 响应/隧道/心跳身份绑定
-                    │  └────┬─────────────┘
-               ┌────▼───────▼──────────────┐
-               │ Daemon (开发机,内嵌 server) │
-               │ claude-code CLI / AI-SDK    │
-               │ 影子快照同步 / dev server    │
-               └─────────────────────────────┘
-```
+- **P1–P16 & 拆库主线（`backup/pre-workspace-v2-2026-08` @ `c830f16`）**
+  - 完成 `protocol-core`、`wire`、`agent-core`、`cli-agent`、`client-core`、`tunnel-client` 拆层；
+  - 完成 git 影子快照同步（`sync-pull`/`sync-file`）、HTTP/HMR 隧道、Relay 安全加固、`esbuild-wasm` 离线前端预览；
+  - 完成 P12–P16（结构化 `stopReason`、瞬时重试与媒体降级、事件 `seq` 补发、上下文压缩、Goal 自治多轮）。
+- **Workspace Storage v2 & 可靠性基线（`v0.2.0-baseline` @ `7437ba0`）**
+  - 新增 `@pocket-code/workspace-core`，落地 Catalog v2、受管理目录与 symlink 越界拦截、copy/linked/git 导入流水线、三方同步事务与惰性迁移；
+  - 落地 X25519-XSalsa20-Poly1305 E2EE Git 远端凭据工作流与 AES-256-GCM 服务端 Vault；
+  - 落地 Durable Turn Delivery（SQLite `turn_journal`、FIFO 持久队列、断线精准重放）与分支 Lint 修复。
+- **Stage 1：P0 安全止血、工程门禁与自托管收口（当前已完成）**
+  - **Wave 1A (`f03ccdd`)**：`agent-core` Shell 单引号转义与路径越界拦截、`retry.ts` 移除全局 `DOMException` 依赖；`cli-agent` 与 `server` 子进程敏感环境变量剥离、`CLAUDE_CLI_AUTH_MODE=api-key|cli-default` 合规开关、`runner.ts` 预中止与监听器清理；`/api/workspace/sync` 归属校验、JWT 固定 `HS256`、OAuth `stateStore` 上限与变量名兼容、`goal-create`/`resume` writer generation 校验；`shadowSnapshot.ts` 改用单进程 `git cat-file --batch` 批量读取。
+  - **Wave 1B (`ff1f566`)**：Relay 修复 `subdomain` 模式 `TUNNEL_TOKEN` Cookie 漏种、移除隧道响应通配 CORS、请求体上限 413 与断连取消、`pairRequestId` 精确匹配、端口范围校验；`tunnel-client` 支持 `TUNNEL_ALLOWED_PORTS` 白名单、请求超时与多值 `Set-Cookie`；Daemon 修复 ESM `hostname()` 与长任务 30 分钟空闲误杀、移除日志明文配对码、JWT 固定 `HS256`；`client-core` 补齐 `ws.onmessage` JSON 异常保护、RPC 定时器清理及并发请求防覆盖。
+  - **Wave 1C**：`app` 依赖归位（`client-core`/`wire` 移入 `dependencies`）、`apiKeys`/`authToken`/`relayToken` 迁入 `SecureStore`、修复默认模式冲突 / Gemini `/openai` 路径 / Geek 模型过滤 / `useNetworkStatus` 闭包；清理 18MB `bugreport-*.zip` 与根目录空 `android/`；将 `pnpm lint` 扩至全仓 12 个 TS 包 + `app/App.tsx` 并设为 CI 强制门禁；修复 `Dockerfile.server`、新增 `Dockerfile.relay`、重写自托管 `docker-compose.yml` 与 `README.md`。
 
-- **协议**：`@pocket-code/wire` 是全部消息的单一真相源（入站 WsMessage、出站 ServerOutbound、
-  归一化 AgentEvent、配对/中继信封、HTTP+WS 隧道帧）；relay/daemon 边界 safeParse。
-- **同步**：git 影子快照（`refs/pocket-code/*`，零污染用户分支）+ 活动文件快路径。
-- **预览**：dev server 跑开发机；局域网直连或经 relay 反向隧道（HTTP + HMR WebSocket）。
+## 后续路线图
 
-## 已完成（重构后主线）
+### Stage 2（3–5 周）：双向 CLI 托管 + 统一高危审批 + Web PWA 升主力
+- 升级 `@pocket-code/cli-agent` 为常驻双向会话驱动：Claude Code 双向 `stream-json` + `--permission-prompt-tool stdio`、Codex `codex app-server`、Gemini `gemini --acp`；持久化 `cliSessionId` 到 SQLite 并支持扫描接管电脑端已有会话。
+- 落地 4 档高危安全策略（`plan` / `safe` 默认 / `auto-edit` / `full-auto`），在 `cli-agent` 与 `agent-core` 共用同一套手机/Web 审批协议（断线超时 fail-closed 拒绝）。
+- 将 `packages/web` 升级为移动端优先 PWA 主力工作台（流式 Markdown/高亮、多文件 Diff 审查、高危审批卡、项目/会话管理、VAPID Web Push 后台推送），由 `relay`/`daemon` 默认托管；Android App 冻结新大功能作为轻量应急客户端保留。
+- 将 `sql.js` 全库同步落盘替换为原生 SQLite WAL 模式（`better-sqlite3` 或 Node 22+ `node:sqlite`）。
 
-| 阶段 | 内容 | Spec/Plan |
-|---|---|---|
-| P1 | 编译干净 + CI 门禁 + 真 bug 修复 | plans/2026-06-02-p1 |
-| P2 | wire 协议统一 + 归一化 AgentEvent 契约 | plans/2026-06-03-p2 |
-| P3 | CliAgentAdapter + claude-code 适配器 + 运行器 | plans/2026-06-03-p3a/p3b |
-| P4 | git 影子快照同步（服务端核心 + sync 协议 + 手机侧拉取） | plans/2026-06-03-p4/p4b |
-| P5 | 中继 HTTP 隧道预览（含绝对路径 cookie 路由） | plans/2026-06-03-p5 |
-| P6a | relay 远程安全加固（强制 RELAY_SECRET / 响应身份绑定 / 边界 safeParse） | specs+plans/2026-07-05-p6a |
-| P6b | App 切归一化 AgentEvent（删 StreamEvent 与 bridge / 出站 schema / useAgent 拆三层 / geek 共用 reducer） | specs+plans/2026-07-05-p6b |
-| P7 | HMR 热更新隧道（WS upgrade 路由拆分 / WsTunnelHub / daemon 本地 ws 客户端） | specs+plans/2026-07-05-p7 |
-| P8 | codex/gemini-cli 适配器 + 注册表路由 + 删 cliRunner | specs+plans/2026-07-06-p8 |
-| — | DeepSeek V4 升级（Pro/Flash,默认与 auto 路由随迁） | specs/2026-07-06-deepseek-v4 |
-| P9 | agent-core 同构包+双侧接入,三套 loop 收编完成 | specs+plans/2026-07-06-p9 |
-| P10 | client-core 同构包(三模块正典迁移+去 RN 化)+Web 端 Chat/Files/Diff | specs+plans/2026-07-10-p10 |
-| — | relay 拆分:protocol-core 拆层+tunnel-client(pocket-tunnel CLI)+发布就绪+DISCOVERY/TUNNEL_TOKEN 加固 | specs+plans/2026-07-10-relay拆分 |
+### Stage 3（3–4 周）：跨端双向影子同步 + Web Geek 模式 + 开源发布
+- 抽离 `mobileSyncTransaction.ts` 的 FS 抽象为共享 `SyncFsAdapter`（Web OPFS / App FS 共用），**补齐反向 `sync-push` 通道**（带 `refs/pocket-code/pre-push` 保护性快照与冲突检测），彻底替代旧版逐文件全量 `workspaceSync.ts`。
+- 抽离 `previewBuilder`（`esbuild-wasm`）为共享包，在 Web 端通过 Web Worker + OPFS + iframe 提供轻量 Geek 本地预览与应急能力。
+- 完善开源交付资产：`NOTICE`、`SECURITY.md`、一键自托管部署向导、CI 镜像构建与依赖审计。
 
-## 待办（按优先级）
+## 关键文档索引
 
-1. ~~**P11:RN App 切换消费 client-core**,删除三个冻结副本(services/serverConnection.ts、services/relayClient.ts、hooks/chatReducer.ts 及其测试)~~(✅ 2026-07-11 完成,连带 iOS 平台隔离:iOS 默认 relay、local 置灰、终端 Tab 不渲染;spec/plan 见 docs/superpowers/{specs,plans}/2026-07-11-内核统一-iOS平台隔离*)。
-2. ~~**esbuild-wasm 离线前端预览**（模式 B/C）~~(✅ 2026-07-11 完成:PreviewTab「构建」→ WebView 内 esbuild-wasm 打包 → dist file:// 渲染;esm.sh 依赖缓存,缓存命中真离线;真机人工验收后置。spec/plan 见 docs/superpowers/{specs,plans}/2026-07-11-esbuild-wasm离线前端预览*)。
-3. ~~**P12–P16:五项可靠性/自治改进(借鉴 kimi-code)**~~(✅ 2026-07-21 全部完成:P12 loop 结构化 stopReason → P13 瞬时错误重试+媒体降级 → P14 事件流 seq+重连补发+断线续跑 → P15 上下文压缩 → P16 Goal 模式(自治多轮,/goal 下发 + daemon 续跑 + 状态卡片)。spec 见 specs/2026-07-21-kimi-code借鉴五项改进-design.md;plans 见 plans/2026-07-21-p12-p13-*/p14-*/p15-*/p16-*。真机冒烟后置——各 plan 的手动验收清单)。
-4. **端侧 shell spike**（proot/Alpine over SELinux，真机验证）。
-5. **iOS**。
-6. 小增强：DeepSeek V4 think 参数透传、codex MCP/todo 事件精细渲染。
-
-## 拆分路线（评估结论,详见 specs/2026-07-06-p9 第一部分）
-
-单人期不拆仓库,包边界按"随时可拆"标准维护。触发信号:开源/第三方复用/多人协作。
-- **relay** → 已达"随时可迁"终态(specs/2026-07-10-relay拆分):依赖图自足(protocol-core+ws)、发布件齐、隧道入口可鉴权;真正开源仅剩 git subtree 迁移+npm 发布。
-- **cli 适配层** → ✅ 已达"随时可迁"(2026-07-11 拆为 @pocket-code/cli-agent 独立包:零运行时依赖/自有 CliEvent+isCliEvent/隔离断言入测试;spec/plan 见 docs/superpowers/{specs,plans}/2026-07-11-cli适配层拆库*;执行层功能债同日先行修复)。真开源仅剩 git subtree 迁移 + npm 发布。
-- **agent-core** → P9 即按可拆标准建包(运行时零依赖)。
-- **client-core + Web 端** → ✅ 已达"随时可迁"(P10 建包 + P11 删冻结副本后为 App/Web 唯一真相源)。
-
-## 安全后置（多用户/公开部署前必做）
-
-- App→relay 连接鉴权（list-machines 对任意连接可见;纯隧道部署可用 `RELAY_DISCOVERY=off` 整体关闭,自用部署维持现状）
-- per-daemon TOFU 指纹（当前靠共享 RELAY_SECRET）
-- wss/TLS 代码层强制（当前靠 nginx，见部署文档）
-- SaaS 全家桶：Docker 沙箱默认开、配额完整化、凭证加密、审计、计费
-
-## 文档索引
-
-- 部署：`docs/deployment-relay-daemon.md`（Relay VPS + Daemon 开发机，systemd/pm2/nginx）
+- 部署：`docs/deployment-relay-daemon.md`（Relay VPS + Daemon 开发机）
 - 真机验收：`docs/真机验收指南.md`
-- 重构总设计：`docs/superpowers/specs/2026-06-02-pocket-code-重构设计.md`
+- 历史设计与计划：`docs/superpowers/specs/`、`docs/superpowers/plans/`

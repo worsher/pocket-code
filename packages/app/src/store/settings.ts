@@ -1,6 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { defaultWorkspaceMode } from "../utils/platformDefaults";
-import { runtimePlatformOS } from "../utils/runtimePlatform";
+import * as SecureStore from "expo-secure-store";
 import {
     BUILTIN_GIT_CREDENTIAL_PROFILES,
     mergeBuiltinGitCredentialProfiles,
@@ -93,6 +92,75 @@ export interface AppSettings {
 // ── Defaults ───────────────────────────────────────────
 
 const STORAGE_KEY = "pocket-code:settings";
+const APP_SECRETS_KEY = "pocket-code.app-secrets.v1";
+
+interface AppSecretsPayload {
+    apiKeys: ApiKeys;
+    authToken?: string;
+    relayToken?: string;
+}
+
+const SECURE_STORE_OPTIONS: SecureStore.SecureStoreOptions = {
+    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+};
+
+function sanitizeApiKeys(value: unknown): ApiKeys {
+    if (!isRecord(value)) return {};
+    const out: ApiKeys = {};
+    for (const key of ["siliconflow", "anthropic", "openai", "google", "iflow"] as const) {
+        const raw = value[key];
+        if (typeof raw === "string" && raw.length > 0) out[key] = raw;
+    }
+    return out;
+}
+
+function hasAnySecrets(secrets: AppSecretsPayload): boolean {
+    return (
+        Object.keys(secrets.apiKeys).length > 0 ||
+        typeof secrets.authToken === "string" && secrets.authToken.length > 0 ||
+        typeof secrets.relayToken === "string" && secrets.relayToken.length > 0
+    );
+}
+
+async function readAppSecrets(): Promise<{ available: boolean; secrets: AppSecretsPayload | null }> {
+    try {
+        const available = await SecureStore.isAvailableAsync();
+        if (!available) return { available: false, secrets: null };
+        const raw = await SecureStore.getItemAsync(APP_SECRETS_KEY, SECURE_STORE_OPTIONS);
+        if (!raw) return { available: true, secrets: null };
+        const parsed: unknown = JSON.parse(raw);
+        if (!isRecord(parsed)) return { available: true, secrets: null };
+        return {
+            available: true,
+            secrets: {
+                apiKeys: sanitizeApiKeys(parsed.apiKeys),
+                authToken: typeof parsed.authToken === "string" && parsed.authToken.length > 0 ? parsed.authToken : undefined,
+                relayToken: typeof parsed.relayToken === "string" && parsed.relayToken.length > 0 ? parsed.relayToken : undefined,
+            },
+        };
+    } catch {
+        return { available: false, secrets: null };
+    }
+}
+
+async function writeAppSecrets(secrets: AppSecretsPayload): Promise<boolean> {
+    try {
+        const available = await SecureStore.isAvailableAsync();
+        if (!available) return false;
+        if (!hasAnySecrets(secrets)) {
+            await SecureStore.deleteItemAsync(APP_SECRETS_KEY, SECURE_STORE_OPTIONS);
+            return true;
+        }
+        await SecureStore.setItemAsync(
+            APP_SECRETS_KEY,
+            JSON.stringify(secrets),
+            SECURE_STORE_OPTIONS
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 interface LegacyGitCredential {
     platform: GitCredentialProvider;
@@ -103,7 +171,7 @@ interface LegacyGitCredential {
 
 export const DEFAULT_SETTINGS: AppSettings = {
     mode: "cloud",
-    workspaceMode: defaultWorkspaceMode(runtimePlatformOS),
+    workspaceMode: "relay",
     cloudServerUrl: "ws://192.168.1.200:3100",
     toolServerUrl: "ws://localhost:3100",
     relayServerUrl: "wss://relay.your-vps.com", // Example URL, configurable in UI
@@ -228,12 +296,21 @@ function settingsFromPersisted(value: Record<string, unknown>): AppSettings {
     } as AppSettings;
 }
 
-function settingsForPersistence(settings: AppSettings): AppSettings {
+function settingsForPersistence(
+    settings: AppSettings,
+    secretsInSecureStore: boolean
+): AppSettings {
     const { gitCredentialMigrationPending: _pending, ...safe } = settings;
-    return {
+    const base: AppSettings = {
         ...safe,
         gitCredentialProfiles: mergeBuiltinGitCredentialProfiles(settings.gitCredentialProfiles),
     };
+    if (secretsInSecureStore) {
+        base.apiKeys = {};
+        delete base.authToken;
+        delete base.relayToken;
+    }
+    return base;
 }
 
 async function migrateLegacyGitCredentials(
@@ -269,27 +346,65 @@ async function migrateLegacyGitCredentials(
 export async function loadSettings(): Promise<AppSettings> {
     try {
         const raw = await AsyncStorage.getItem(STORAGE_KEY);
-        if (!raw) return settingsForPersistence(DEFAULT_SETTINGS);
+        if (!raw) return settingsForPersistence(DEFAULT_SETTINGS, true);
         const parsed: unknown = JSON.parse(raw);
-        if (!isRecord(parsed)) return settingsForPersistence(DEFAULT_SETTINGS);
+        if (!isRecord(parsed)) return settingsForPersistence(DEFAULT_SETTINGS, true);
         let settings = settingsFromPersisted(parsed);
         const legacy = parseLegacyGitCredentials(parsed.gitCredentials);
+        let gitMigrated = false;
         if (legacy.length > 0) {
             try {
                 settings = await migrateLegacyGitCredentials(legacy, settings);
-                await AsyncStorage.setItem(
-                    STORAGE_KEY,
-                    JSON.stringify(settingsForPersistence(settings))
-                );
+                gitMigrated = true;
             } catch (error) {
                 // Keep the original AsyncStorage record intact so migration can retry on next load.
                 console.warn("[Git credentials] SecureStore migration will be retried", error);
                 settings = { ...settings, gitCredentialMigrationPending: true };
             }
         }
+
+        const legacyApiKeys = sanitizeApiKeys(parsed.apiKeys);
+        const legacyAuthToken =
+            typeof parsed.authToken === "string" && parsed.authToken.length > 0
+                ? parsed.authToken
+                : undefined;
+        const legacyRelayToken =
+            typeof parsed.relayToken === "string" && parsed.relayToken.length > 0
+                ? parsed.relayToken
+                : undefined;
+        const hasLegacyAppSecrets =
+            Object.keys(legacyApiKeys).length > 0 || !!legacyAuthToken || !!legacyRelayToken;
+
+        const { available, secrets } = await readAppSecrets();
+        let secretsInSecureStore = false;
+        if (available) {
+            const mergedSecrets: AppSecretsPayload = {
+                apiKeys: { ...legacyApiKeys, ...(secrets?.apiKeys ?? {}) },
+                authToken: secrets?.authToken ?? legacyAuthToken,
+                relayToken: secrets?.relayToken ?? legacyRelayToken,
+            };
+            settings = {
+                ...settings,
+                apiKeys: mergedSecrets.apiKeys,
+                authToken: mergedSecrets.authToken,
+                relayToken: mergedSecrets.relayToken,
+            };
+            if (hasLegacyAppSecrets) {
+                secretsInSecureStore = await writeAppSecrets(mergedSecrets);
+            } else {
+                secretsInSecureStore = true;
+            }
+        }
+
+        if (gitMigrated || (hasLegacyAppSecrets && secretsInSecureStore)) {
+            await AsyncStorage.setItem(
+                STORAGE_KEY,
+                JSON.stringify(settingsForPersistence(settings, secretsInSecureStore))
+            );
+        }
         return settings;
     } catch {
-        return settingsForPersistence(DEFAULT_SETTINGS);
+        return settingsForPersistence(DEFAULT_SETTINGS, true);
     }
 }
 
@@ -310,7 +425,15 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
             ready = await migrateLegacyGitCredentials(legacy, ready);
         }
     }
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(settingsForPersistence(ready)));
+    const secretsStored = await writeAppSecrets({
+        apiKeys: sanitizeApiKeys(ready.apiKeys),
+        authToken: ready.authToken,
+        relayToken: ready.relayToken,
+    });
+    await AsyncStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(settingsForPersistence(ready, secretsStored))
+    );
 }
 
 export async function updateSettings(

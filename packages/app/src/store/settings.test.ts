@@ -93,4 +93,49 @@ describe("Git credential settings migration", () => {
     expect(persisted.gitCredentialMigrationPending).toBeUndefined();
     expect(persisted.gitCredentials).toBeUndefined();
   });
+
+  it("migrates apiKeys, authToken, and relayToken into SecureStore and omits them from AsyncStorage", async () => {
+    mocks.asyncStorage.set(
+      SETTINGS_KEY,
+      JSON.stringify({
+        mode: "cloud",
+        apiKeys: { siliconflow: "sf-secret", openai: "oai-secret" },
+        authToken: "jwt-secret",
+        relayToken: "relay-secret",
+      })
+    );
+
+    const loaded = await loadSettings();
+    expect(loaded.apiKeys).toEqual({ siliconflow: "sf-secret", openai: "oai-secret" });
+    expect(loaded.authToken).toBe("jwt-secret");
+    expect(loaded.relayToken).toBe("relay-secret");
+
+    const persistedRaw = mocks.asyncStorage.get(SETTINGS_KEY)!;
+    expect(persistedRaw).not.toContain("sf-secret");
+    expect(persistedRaw).not.toContain("oai-secret");
+    expect(persistedRaw).not.toContain("jwt-secret");
+    expect(persistedRaw).not.toContain("relay-secret");
+    const persisted = JSON.parse(persistedRaw);
+    expect(persisted.apiKeys).toEqual({});
+    expect(persisted.authToken).toBeUndefined();
+    expect(persisted.relayToken).toBeUndefined();
+
+    const storedSecrets = JSON.parse(mocks.secureStorage.get("pocket-code.app-secrets.v1")!);
+    expect(storedSecrets).toEqual({
+      apiKeys: { siliconflow: "sf-secret", openai: "oai-secret" },
+      authToken: "jwt-secret",
+      relayToken: "relay-secret",
+    });
+
+    await saveSettings({
+      ...loaded,
+      apiKeys: { anthropic: "ant-new" },
+      authToken: undefined,
+      relayToken: "relay-new",
+    });
+    const reloaded = await loadSettings();
+    expect(reloaded.apiKeys).toEqual({ anthropic: "ant-new" });
+    expect(reloaded.authToken).toBeUndefined();
+    expect(reloaded.relayToken).toBe("relay-new");
+  });
 });

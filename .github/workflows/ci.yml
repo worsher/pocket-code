@@ -23,9 +23,8 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - name: Lint (informational)
+      - name: Lint
         run: pnpm lint
-        continue-on-error: true
 
       - name: Build all packages
         run: pnpm build

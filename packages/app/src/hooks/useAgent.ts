@@ -78,11 +78,13 @@ export interface ModelInfo {
   key: string;
   label: string;
   description: string;
+  cloudOnly?: boolean;
 }
 export const AVAILABLE_MODELS: ModelInfo[] = MODELS.map((m) => ({
   key: m.key,
   label: m.label,
   description: m.description,
+  cloudOnly: m.cloudOnly,
 }));
 
 // ── Hook Options ───────────────────────────────────────

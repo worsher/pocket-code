@@ -101,7 +101,7 @@ export const MODELS: ModelConfig[] = [
         description: "轻量 / 免费额度大",
         provider: "google",
         modelId: "gemini-2.5-flash-preview-05-20",
-        baseURL: "https://generativelanguage.googleapis.com/v1beta",
+        baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
     },
     // iFlow (心流) — GLM series (OpenAI-compatible)
     {
@@ -144,7 +144,12 @@ export const MODELS: ModelConfig[] = [
 
 /** Look up a model config by key, fallback to deepseek-v4-flash */
 export function getModelConfig(key: string): ModelConfig {
-    return MODELS.find((m) => m.key === key) ?? MODELS[0];
+    return (
+        MODELS.find((m) => m.key === key) ??
+        MODELS.find((m) => m.key === "deepseek-v4-flash") ??
+        MODELS[1] ??
+        MODELS[0]
+    );
 }
 
 /** Get the API key name for a provider from settings. Returns null for CLI providers (no key needed). */

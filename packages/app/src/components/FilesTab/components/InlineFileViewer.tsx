@@ -217,7 +217,7 @@ export default function InlineFileViewer({
               </View>
               {/* Highlighted code */}
               <View style={styles.codeContent}>
-                {/* @ts-ignore — children prop exists at runtime */}
+                {/* @ts-expect-error — children prop exists at runtime */}
                 <CodeHighlighter
                   hljsStyle={atomOneDarkReasonable}
                   language={language}
