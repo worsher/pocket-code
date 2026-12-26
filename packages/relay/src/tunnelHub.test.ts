@@ -52,8 +52,10 @@ describe("TunnelHub", () => {
     const res = mockRes();
     hub.open("t2", res, "m_A");
     hub.onEnd("t2", "upstream down");
-    expect(res.writeHead).toHaveBeenCalledWith(502);
-    expect(res.end).toHaveBeenCalled();
+    expect(res.writeHead).toHaveBeenCalledWith(502, {
+      "Content-Type": "text/plain; charset=utf-8",
+    });
+    expect(res.end).toHaveBeenCalledWith("Tunnel error: upstream down");
   });
 
   it("abortAll ends all pending tunnels", () => {

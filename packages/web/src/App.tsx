@@ -4,6 +4,7 @@ import ChatPage from "./pages/ChatPage";
 import FilesPage from "./pages/FilesPage";
 import DiffDrawer from "./components/DiffDrawer";
 import GeekPanel from "./components/GeekPanel";
+import PreviewPanel from "./components/PreviewPanel";
 import { createSettingsStore, type WebSettings } from "./webStorage";
 import { WebAgentStore } from "./webAgentStore";
 import { useWebAgent } from "./useWebAgent";
@@ -13,14 +14,20 @@ import {
   isNotificationSupported,
 } from "./webNotifications";
 
-type TabKey = "chat" | "diff" | "files" | "geek";
+type TabKey = "chat" | "diff" | "files" | "preview" | "geek";
 
 export default function App() {
   const settingsStore = useMemo(() => createSettingsStore(window.localStorage), []);
+  const [settings, setSettings] = useState<WebSettings>(() => settingsStore.load());
   const [store, setStore] = useState<WebAgentStore | null>(null);
   const [offlineGeek, setOfflineGeek] = useState(false);
   const [tab, setTab] = useState<TabKey>("chat");
-  const [deviceId, setDeviceId] = useState(() => settingsStore.load().deviceId);
+
+  const saveSettings = (patch: Partial<WebSettings>): WebSettings => {
+    const next = settingsStore.save(patch);
+    setSettings(next);
+    return next;
+  };
 
   if (offlineGeek && !store) {
     return (
@@ -48,14 +55,14 @@ export default function App() {
   if (!store) {
     return (
       <ConnectPage
-        settings={settingsStore.load()}
-        onSave={(p) => settingsStore.save(p)}
+        settings={settings}
+        onSave={saveSettings}
         onEnterOfflineGeek={() => setOfflineGeek(true)}
         onConnect={(s: WebSettings) => {
           setOfflineGeek(false);
-          setDeviceId(s.deviceId);
+          setSettings(s);
           const st = new WebAgentStore(s, (patch) => {
-            settingsStore.save(patch);
+            saveSettings(patch);
           });
           st.connect();
           setStore(st);
@@ -66,7 +73,8 @@ export default function App() {
   return (
     <Main
       store={store}
-      deviceId={deviceId}
+      settings={settings}
+      onSaveSettings={saveSettings}
       tab={tab}
       onTab={setTab}
       onDisconnect={() => {
@@ -79,13 +87,15 @@ export default function App() {
 
 function Main({
   store,
-  deviceId,
+  settings,
+  onSaveSettings,
   tab,
   onTab,
   onDisconnect,
 }: {
   store: WebAgentStore;
-  deviceId: string;
+  settings: WebSettings;
+  onSaveSettings(patch: Partial<WebSettings>): void;
   tab: TabKey;
   onTab(t: TabKey): void;
   onDisconnect(): void;
@@ -101,10 +111,10 @@ function Main({
     setNotifBusy(true);
     try {
       if (state.notificationsEnabled) {
-        await disableWebNotifications(deviceId);
+        await disableWebNotifications(settings.deviceId);
         store.setNotificationsEnabled(false);
       } else {
-        const res = await enableWebNotifications(deviceId);
+        const res = await enableWebNotifications(settings.deviceId);
         if (res.granted) {
           store.setNotificationsEnabled(true);
         }
@@ -150,6 +160,13 @@ function Main({
           </button>
           <button
             type="button"
+            className={tab === "preview" ? "active" : ""}
+            onClick={() => onTab("preview")}
+          >
+            预览
+          </button>
+          <button
+            type="button"
             className={tab === "geek" ? "active" : ""}
             onClick={() => onTab("geek")}
           >
@@ -184,6 +201,9 @@ function Main({
         <div className={`tab-pane${tab === "files" ? "" : " hidden"}`}>
           <FilesPage store={store} />
         </div>
+        <div className={`tab-pane${tab === "preview" ? "" : " hidden"}`}>
+          <PreviewPanel store={store} settings={settings} onSaveSettings={onSaveSettings} />
+        </div>
         <div className={`tab-pane${tab === "geek" ? "" : " hidden"}`}>
           <GeekPanel store={store} />
         </div>
@@ -211,6 +231,13 @@ function Main({
           onClick={() => onTab("files")}
         >
           <span className="nav-label">Files</span>
+        </button>
+        <button
+          type="button"
+          className={tab === "preview" ? "active" : ""}
+          onClick={() => onTab("preview")}
+        >
+          <span className="nav-label">预览</span>
         </button>
         <button
           type="button"

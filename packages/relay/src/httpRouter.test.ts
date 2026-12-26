@@ -390,4 +390,78 @@ describe("createHttpHandler", () => {
     expect(unsub.status).toBe(200);
     expect(webPush.size).toBe(0);
   });
+
+  it("supports /relay/t/ prefix, strips internal cookies, and prevents pc_tunnel hijacking PWA/push paths", async () => {
+    const tempBase = fs.mkdtempSync(path.join(os.tmpdir(), "pc-relay-pwa-"));
+    fs.writeFileSync(path.join(tempBase, "index.html"), "<title>PWA</title>");
+    fs.writeFileSync(path.join(tempBase, "sw.js"), "// sw");
+    fs.writeFileSync(path.join(tempBase, "manifest.webmanifest"), "{}");
+
+    const hub = new TunnelHub();
+    const frames: any[] = [];
+    const webPush = new WebPushRegistry({ publicKey: "BEl6-test" });
+    const server = createServer(
+      createHttpHandler({
+        tunnelHub: hub,
+        sendToDaemon: (machineId, frame) => { frames.push({ machineId, frame }); return true; },
+        getOnlineMachineCount: () => 1,
+        port: 0,
+        tunnelToken: "tok",
+        tunnelCookieSecure: false,
+        tunnelMode: "path",
+        tunnelBaseDomain: null,
+        webDistDir: tempBase,
+        webPush,
+      })
+    );
+    await new Promise<void>((r) => server.listen(0, () => r()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const ctx = { server, hub, frames, port };
+    ctxs.push(ctx);
+
+    try {
+      // 1. /relay/t/ prefix routes cleanly and strips internal tunnel cookies while preserving app cookies.
+      const resp = await fetchViaTunnel(ctx, "/relay/t/m_1/5173/hello?pc_token=tok", {
+        cookie: "pc_tunnel=m_1:5173; pc_tunnel_token=tok; sid=app-session-1",
+      });
+      expect(resp.status).toBe(200);
+      expect(ctx.frames[0].frame.path).toBe("/hello");
+      expect(ctx.frames[0].frame.headers.cookie).toBe("sid=app-session-1");
+
+      // 2. pc_tunnel cookie must NOT hijack Push API or PWA shell files.
+      ctx.frames.length = 0;
+      const pushResp = await fetch(`http://127.0.0.1:${port}/api/push/vapid-public-key`, {
+        headers: { cookie: "pc_tunnel=m_1:5173; pc_tunnel_token=tok" },
+      });
+      expect(pushResp.status).toBe(200);
+      expect((await pushResp.json()).enabled).toBe(true);
+      expect(ctx.frames).toHaveLength(0);
+
+      const swResp = await fetch(`http://127.0.0.1:${port}/sw.js`, {
+        headers: { cookie: "pc_tunnel=m_1:5173; pc_tunnel_token=tok" },
+      });
+      expect(swResp.status).toBe(200);
+      expect(await swResp.text()).toBe("// sw");
+      expect(ctx.frames).toHaveLength(0);
+
+      const manifestResp = await fetch(`http://127.0.0.1:${port}/manifest.webmanifest`, {
+        headers: { cookie: "pc_tunnel=m_1:5173; pc_tunnel_token=tok" },
+      });
+      expect(manifestResp.status).toBe(200);
+      expect(ctx.frames).toHaveLength(0);
+
+      // 3. /__pc/exit-tunnel clears pc_tunnel cookie and redirects 302 to /.
+      const exitResp = await fetch(`http://127.0.0.1:${port}/__pc/exit-tunnel`, {
+        redirect: "manual",
+        headers: { cookie: "pc_tunnel=m_1:5173; pc_tunnel_token=tok" },
+      });
+      expect(exitResp.status).toBe(302);
+      expect(exitResp.headers.get("location")).toBe("/");
+      expect(exitResp.headers.getSetCookie().join(";")).toContain("pc_tunnel=; Path=/; Max-Age=0");
+      expect(ctx.frames).toHaveLength(0);
+    } finally {
+      fs.rmSync(tempBase, { recursive: true, force: true });
+    }
+  });
 });

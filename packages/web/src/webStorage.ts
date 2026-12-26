@@ -14,6 +14,8 @@ export interface WebSettings {
   relayToken?: string;
   relayPublicKey?: string;
   relayKeyId?: string;
+  tunnelToken?: string;
+  projectId?: string;
   model?: string;
   approvalMode?: ApprovalPolicyModeType;
   sessionId?: string;

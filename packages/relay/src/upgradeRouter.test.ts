@@ -172,10 +172,12 @@ describe("upgrade routing", () => {
   it("TUNNEL_TOKEN 开启:pc_tunnel_token cookie 通过", async () => {
     const ctx = await startRelay("tok"); ctxs.push(ctx);
     const ws = new WebSocket(`ws://127.0.0.1:${ctx.port}/`, {
-      headers: { cookie: "pc_tunnel=m_Y:3000; pc_tunnel_token=tok" },
+      headers: { cookie: "pc_tunnel=m_Y:3000; pc_tunnel_token=tok; sid=app-ws-1" },
     });
     await waitOpen(ws);
     await until(() => ctx.daemonFrames.some((d) => d.frame.type === "tunnel-ws-open"));
+    const open = ctx.daemonFrames.find((d) => d.frame.type === "tunnel-ws-open");
+    expect(open.frame.headers.cookie).toBe("sid=app-ws-1");
     ws.close();
   });
 });

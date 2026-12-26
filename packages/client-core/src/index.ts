@@ -49,3 +49,5 @@ export type {
   BuildCallbacks,
   LocalPreviewResult,
 } from "./previewBuilder";
+export { buildTunnelUrl, maybeRewriteToTunnel } from "./tunnelUrl";
+export type { TunnelInfo, TunnelUrlSettings } from "./tunnelUrl";

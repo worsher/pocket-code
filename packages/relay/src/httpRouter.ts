@@ -9,7 +9,7 @@ import type { IncomingMessage, ServerResponse } from "http";
 import type { TunnelHub } from "./tunnelHub.js";
 import type { WebPushRegistry } from "./webPush.js";
 import { verifyTunnelToken, type TunnelMode } from "./config.js";
-import { resolveTunnelTarget } from "./tunnelAddress.js";
+import { resolveTunnelTarget, stripInternalTunnelCookies } from "./tunnelAddress.js";
 import { rewriteRedirectHeaders } from "./redirectRewrite.js";
 
 export interface HttpRouterDeps {
@@ -143,6 +143,87 @@ export function createHttpHandler(deps: HttpRouterDeps) {
       sendJson(res, 404, { error: "Not Found" });
     };
 
+    // Escape hatch for path-mode preview: clears pc_tunnel routing cookie and returns to PWA.
+    if (url.pathname === "/__pc/exit-tunnel") {
+      res.writeHead(302, {
+        "Set-Cookie": "pc_tunnel=; Path=/; Max-Age=0; SameSite=Lax",
+        Location: "/",
+      });
+      res.end();
+      return;
+    }
+
+    // ── Web Push API (always handled before tunnel cookie routing) ──
+    if (url.pathname.startsWith("/api/push/")) {
+      if (url.pathname === "/api/push/vapid-public-key") {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          sendJson(res, 405, { error: "Method Not Allowed" });
+          return;
+        }
+        sendJson(res, 200, {
+          enabled: Boolean(deps.webPush?.isEnabled()),
+          publicKey: deps.webPush?.getPublicKey() ?? null,
+        });
+        return;
+      }
+      if (url.pathname === "/api/push/subscribe") {
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "Method Not Allowed" });
+          return;
+        }
+        if (!deps.webPush || !deps.webPush.isEnabled()) {
+          sendJson(res, 503, { error: "Web Push is not configured" });
+          return;
+        }
+        const registry = deps.webPush;
+        readJsonBody(req, res, MAX_PUSH_SUBSCRIBE_BYTES, (body) => {
+          const payload = body as {
+            deviceId?: unknown;
+            subscription?: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
+          };
+          const result = registry.subscribe(
+            typeof payload?.deviceId === "string" ? payload.deviceId : "",
+            {
+              endpoint:
+                typeof payload?.subscription?.endpoint === "string"
+                  ? payload.subscription.endpoint
+                  : "",
+              keys: {
+                p256dh:
+                  typeof payload?.subscription?.keys?.p256dh === "string"
+                    ? payload.subscription.keys.p256dh
+                    : "",
+                auth:
+                  typeof payload?.subscription?.keys?.auth === "string"
+                    ? payload.subscription.keys.auth
+                    : "",
+              },
+            }
+          );
+          if (!result.ok) {
+            sendJson(res, 400, { error: result.error });
+            return;
+          }
+          sendJson(res, 200, { ok: true });
+        });
+        return;
+      }
+      if (url.pathname === "/api/push/unsubscribe") {
+        if (req.method !== "POST") {
+          sendJson(res, 405, { error: "Method Not Allowed" });
+          return;
+        }
+        readJsonBody(req, res, MAX_PUSH_UNSUBSCRIBE_BYTES, (body) => {
+          const payload = body as { deviceId?: unknown };
+          const deviceId = typeof payload?.deviceId === "string" ? payload.deviceId : "";
+          deps.webPush?.unsubscribe(deviceId);
+          sendJson(res, 200, { ok: true });
+        });
+        return;
+      }
+      return notFound();
+    }
+
     // ── 隧道入口鉴权(TUNNEL_TOKEN 未设置时恒通过) ──
     const queryToken = url.searchParams.get("pc_token");
     const cookieToken = ((req.headers.cookie || "").match(TUNNEL_TOKEN_COOKIE_RE) || [])[1];
@@ -168,6 +249,12 @@ export function createHttpHandler(deps: HttpRouterDeps) {
       for (const [k, v] of Object.entries(req.headers)) {
         if (typeof v === "string") headers[k] = v;
         else if (Array.isArray(v)) headers[k] = v.join(", ");
+      }
+      const sanitizedCookie = stripInternalTunnelCookies(headers["cookie"]);
+      if (sanitizedCookie) {
+        headers["cookie"] = sanitizedCookie;
+      } else {
+        delete headers["cookie"];
       }
       const chunks: Buffer[] = [];
       let totalBytes = 0;
@@ -211,82 +298,13 @@ export function createHttpHandler(deps: HttpRouterDeps) {
       deps.tunnelBaseDomain
     );
     if (resolved.kind !== "tunnel") {
-      // ── Web Push API ──
-      if (url.pathname.startsWith("/api/push/")) {
-        if (url.pathname === "/api/push/vapid-public-key") {
-          if (req.method !== "GET" && req.method !== "HEAD") {
-            sendJson(res, 405, { error: "Method Not Allowed" });
-            return;
-          }
-          sendJson(res, 200, {
-            enabled: Boolean(deps.webPush?.isEnabled()),
-            publicKey: deps.webPush?.getPublicKey() ?? null,
-          });
-          return;
-        }
-        if (url.pathname === "/api/push/subscribe") {
-          if (req.method !== "POST") {
-            sendJson(res, 405, { error: "Method Not Allowed" });
-            return;
-          }
-          if (!deps.webPush || !deps.webPush.isEnabled()) {
-            sendJson(res, 503, { error: "Web Push is not configured" });
-            return;
-          }
-          const registry = deps.webPush;
-          readJsonBody(req, res, MAX_PUSH_SUBSCRIBE_BYTES, (body) => {
-            const payload = body as {
-              deviceId?: unknown;
-              subscription?: { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } };
-            };
-            const result = registry.subscribe(
-              typeof payload?.deviceId === "string" ? payload.deviceId : "",
-              {
-                endpoint:
-                  typeof payload?.subscription?.endpoint === "string"
-                    ? payload.subscription.endpoint
-                    : "",
-                keys: {
-                  p256dh:
-                    typeof payload?.subscription?.keys?.p256dh === "string"
-                      ? payload.subscription.keys.p256dh
-                      : "",
-                  auth:
-                    typeof payload?.subscription?.keys?.auth === "string"
-                      ? payload.subscription.keys.auth
-                      : "",
-                },
-              }
-            );
-            if (!result.ok) {
-              sendJson(res, 400, { error: result.error });
-              return;
-            }
-            sendJson(res, 200, { ok: true });
-          });
-          return;
-        }
-        if (url.pathname === "/api/push/unsubscribe") {
-          if (req.method !== "POST") {
-            sendJson(res, 405, { error: "Method Not Allowed" });
-            return;
-          }
-          readJsonBody(req, res, MAX_PUSH_UNSUBSCRIBE_BYTES, (body) => {
-            const payload = body as { deviceId?: unknown };
-            const deviceId = typeof payload?.deviceId === "string" ? payload.deviceId : "";
-            deps.webPush?.unsubscribe(deviceId);
-            sendJson(res, 200, { ok: true });
-          });
-          return;
-        }
-        return notFound();
-      }
-
       // ── Static Web PWA hosting ──
       if (!canonicalWebRoot) return notFound();
       if (
         url.pathname === "/t" ||
         url.pathname.startsWith("/t/") ||
+        url.pathname === "/relay/t" ||
+        url.pathname.startsWith("/relay/t/") ||
         url.pathname === "/relay" ||
         url.pathname.startsWith("/relay/") ||
         url.pathname.startsWith("/api/")

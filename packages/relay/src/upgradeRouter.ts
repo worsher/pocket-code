@@ -9,7 +9,7 @@ import type { Duplex } from "stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { WsTunnelHub } from "./wsTunnelHub.js";
 import { verifyTunnelToken, type TunnelMode } from "./config.js";
-import { resolveTunnelTarget } from "./tunnelAddress.js";
+import { resolveTunnelTarget, stripInternalTunnelCookies } from "./tunnelAddress.js";
 
 const TUNNEL_TOKEN_COOKIE_RE = /(?:^|;\s*)pc_tunnel_token=([^;]+)/;
 
@@ -108,7 +108,8 @@ function dispatchUpgrade(
       deps.tunnelWss.emit("connection", browserWs, req);
       const tunnelId = `ws_${crypto.randomUUID()}`;
       const headers: Record<string, string> = {};
-      if (req.headers.cookie) headers["cookie"] = req.headers.cookie;
+      const sanitizedCookie = stripInternalTunnelCookies(req.headers.cookie);
+      if (sanitizedCookie) headers["cookie"] = sanitizedCookie;
       if (typeof req.headers["sec-websocket-protocol"] === "string") {
         headers["sec-websocket-protocol"] = req.headers["sec-websocket-protocol"];
       }

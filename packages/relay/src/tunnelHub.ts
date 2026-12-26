@@ -106,7 +106,9 @@ export class TunnelHub {
     this.tunnels.delete(tunnelId);
     try {
       if (!t.responded && error) {
-        t.res.writeHead(502);
+        t.res.writeHead(502, { "Content-Type": "text/plain; charset=utf-8" });
+        t.res.end(`Tunnel error: ${error}`);
+        return;
       }
       t.res.end();
     } catch {
