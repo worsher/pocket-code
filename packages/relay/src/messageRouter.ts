@@ -56,6 +56,7 @@ const SINGLE_RESPONSE_BY_REQUEST = new Map<string, string>([
   ["read-file", "file-content"],
   ["sync-pull", "sync-manifest"],
   ["sync-file", "sync-file-content"],
+  ["sync-push", "sync-push-result"],
   ["workspace-writer-release", "workspace-writer-released"],
   ["list-sessions", "sessions-list"],
   ["delete-session", "session-deleted"],

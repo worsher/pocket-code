@@ -6,10 +6,9 @@ import FilesToolbar from "./components/FilesToolbar";
 import FileTabBar from "./components/FileTabBar";
 import type { FileItem } from "../../hooks/useFileTree";
 import type { WorkspaceMode, AppSettings } from "../../store/settings";
-import { syncRemoteToLocal } from "../../services/workspaceSync";
 import { listLocalFiles, readLocalFile } from "../../services/localFileSystem";
 import type { MobileWorkspaceTarget } from "../../services/localFileSystem";
-import { pullFromDevMachine } from "../../services/codeSync";
+import { pullFromDevMachine, pullRemoteShadowSnapshot } from "../../services/codeSync";
 import { useWorkspace } from "../../contexts/WorkspaceContext";
 import { useProject } from "../../contexts/ProjectContext";
 import type { WorkspaceHandle } from "@pocket-code/workspace-core";
@@ -215,9 +214,12 @@ export default function FilesTab({
           return result.success;
         }
 
-        // ── geek+local 模式:原有远端→本地同步 ──
-        const result = await syncRemoteToLocal(settings, projectId, localWorkspaceTarget, (msg) =>
-          setSyncMessage(msg)
+        // ── geek+local 模式:影子快照拉取(替代旧版逐文件 list/read) ──
+        const result = await pullRemoteShadowSnapshot(
+          settings,
+          projectId,
+          localWorkspaceTarget,
+          (msg) => setSyncMessage(msg)
         );
 
         if (result.success) {

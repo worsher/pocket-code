@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ensureGitRepo, handleSyncPull, handleSyncFile } from "./syncHandler.js";
+import { ensureGitRepo, handleSyncPull, handleSyncFile, handleSyncPush } from "./syncHandler.js";
+import { PRE_PUSH_REF } from "./shadowSnapshot.js";
 
 function git(dir: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd: dir, encoding: "utf-8" }).trim();
@@ -114,5 +115,162 @@ describe("syncHandler", () => {
     await handleSyncFile(ws, commit, "nope.txt", send, "req-3");
     expect(sent[0]._reqId).toBe("req-3");
     expect(sent[0].error).toBeTruthy();
+  });
+
+  it("handleSyncPush applies A/M/D changes and saves prior state in refs/pocket-code/pre-push", async () => {
+    writeFileSync(join(ws, "a.txt"), "orig-a\n");
+    writeFileSync(join(ws, "del.txt"), "to-delete\n");
+    await handleSyncPull(ws, null, send);
+    const { commit: baseCommit, snapshot: baseSnapshot } = sent[0];
+    sent = [];
+
+    await handleSyncPush(
+      ws,
+      {
+        baseCommit,
+        baseSnapshot,
+        files: [
+          {
+            path: "a.txt",
+            status: "M",
+            encoding: "base64",
+            content: Buffer.from("updated-a\n").toString("base64"),
+          },
+          {
+            path: "sub/new.txt",
+            status: "A",
+            encoding: "base64",
+            content: Buffer.from("hello-new\n").toString("base64"),
+          },
+          { path: "del.txt", status: "D" },
+        ],
+      },
+      send,
+      "push-1"
+    );
+
+    const res = sent[0];
+    expect(res).toMatchObject({
+      type: "sync-push-result",
+      status: "applied",
+      prePushRef: PRE_PUSH_REF,
+      applied: 2,
+      deleted: 1,
+      _reqId: "push-1",
+    });
+    expect(readFileSync(join(ws, "a.txt"), "utf-8")).toBe("updated-a\n");
+    expect(readFileSync(join(ws, "sub/new.txt"), "utf-8")).toBe("hello-new\n");
+    expect(existsSync(join(ws, "del.txt"))).toBe(false);
+
+    // Prior desktop state is preserved at refs/pocket-code/pre-push.
+    const backup = git(ws, "show", `${PRE_PUSH_REF}:a.txt`);
+    expect(backup).toBe("orig-a");
+    const backupDeleted = git(ws, "show", `${PRE_PUSH_REF}:del.txt`);
+    expect(backupDeleted).toBe("to-delete");
+  });
+
+  it("handleSyncPush detects overlapping conflicts and supports disjoint merge & force override", async () => {
+    writeFileSync(join(ws, "shared.txt"), "base\n");
+    writeFileSync(join(ws, "other.txt"), "other-base\n");
+    await handleSyncPull(ws, null, send);
+    const { commit: baseCommit, snapshot: baseSnapshot } = sent[0];
+
+    // Desktop modifies shared.txt after base.
+    writeFileSync(join(ws, "shared.txt"), "desktop-edit\n");
+    sent = [];
+
+    // 1. Overlapping push -> conflict, disk untouched.
+    await handleSyncPush(
+      ws,
+      {
+        baseCommit,
+        baseSnapshot,
+        files: [
+          {
+            path: "shared.txt",
+            status: "M",
+            encoding: "base64",
+            content: Buffer.from("mobile-edit\n").toString("base64"),
+          },
+        ],
+      },
+      send,
+      "push-conflict"
+    );
+    expect(sent[0]).toMatchObject({
+      type: "sync-push-result",
+      status: "conflict",
+      conflicts: ["shared.txt"],
+      _reqId: "push-conflict",
+    });
+    expect(readFileSync(join(ws, "shared.txt"), "utf-8")).toBe("desktop-edit\n");
+
+    // 2. Disjoint push on other.txt -> cleanly applied.
+    sent = [];
+    await handleSyncPush(
+      ws,
+      {
+        baseCommit,
+        baseSnapshot,
+        files: [
+          {
+            path: "other.txt",
+            status: "M",
+            encoding: "base64",
+            content: Buffer.from("mobile-other\n").toString("base64"),
+          },
+        ],
+      },
+      send,
+      "push-disjoint"
+    );
+    expect(sent[0].status).toBe("applied");
+    expect(readFileSync(join(ws, "shared.txt"), "utf-8")).toBe("desktop-edit\n");
+    expect(readFileSync(join(ws, "other.txt"), "utf-8")).toBe("mobile-other\n");
+
+    // 3. Force push overrides conflict while still snapshotting desktop state to pre-push.
+    sent = [];
+    await handleSyncPush(
+      ws,
+      {
+        baseCommit,
+        baseSnapshot,
+        force: true,
+        files: [
+          {
+            path: "shared.txt",
+            status: "M",
+            encoding: "base64",
+            content: Buffer.from("forced-mobile\n").toString("base64"),
+          },
+        ],
+      },
+      send,
+      "push-force"
+    );
+    expect(sent[0].status).toBe("applied");
+    expect(readFileSync(join(ws, "shared.txt"), "utf-8")).toBe("forced-mobile\n");
+    expect(git(ws, "show", `${PRE_PUSH_REF}:shared.txt`)).toBe("desktop-edit");
+  });
+
+  it("handleSyncPush rejects sensitive and traversal paths", async () => {
+    for (const badPath of [".git/config", ".git-credentials", "../escape.txt"]) {
+      sent = [];
+      await handleSyncPush(
+        ws,
+        {
+          files: [
+            {
+              path: badPath,
+              status: "A",
+              encoding: "base64",
+              content: Buffer.from("bad").toString("base64"),
+            },
+          ],
+        },
+        send
+      );
+      expect(sent[0]).toMatchObject({ type: "sync-push-result", status: "error" });
+    }
   });
 });

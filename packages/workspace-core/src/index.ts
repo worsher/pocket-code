@@ -7,6 +7,7 @@ export * from "./sourceIdentity.js";
 export * from "./sourceReconciliation.js";
 export * from "./syncState.js";
 export * from "./syncTransaction.js";
+export * from "./syncFsAdapter.js";
 export * from "./writerLease.js";
 export * from "./scope.js";
 export * from "./importPipeline.js";

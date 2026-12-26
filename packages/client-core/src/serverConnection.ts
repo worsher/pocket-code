@@ -20,6 +20,8 @@ import {
   type GitWorkspaceOperationType,
   type ApprovalDecisionType,
   type ApprovalPolicyModeType,
+  type SyncPushFileChangeType,
+  type SyncPushResultMsgType,
 } from "@pocket-code/wire";
 
 export interface LinkedWorkspaceImportResponse {
@@ -532,6 +534,7 @@ export class ServerConnection {
         data.type === "file-content" ||
         data.type === "sync-manifest" ||
         data.type === "sync-file-content" ||
+        data.type === "sync-push-result" ||
         data.type === "workspace-import-result" ||
         data.type === "workspace-writer-released" ||
         data.type === "workspace-source-status" ||
@@ -920,6 +923,28 @@ export class ServerConnection {
       reqId,
       30000,
       "Sync file"
+    );
+  }
+
+  syncPush(args: {
+    baseCommit?: string;
+    baseSnapshot?: string;
+    files: SyncPushFileChangeType[];
+    force?: boolean;
+  }): Promise<SyncPushResultMsgType> {
+    const reqId = `spush_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      {
+        type: "sync-push",
+        ...(args.baseCommit ? { baseCommit: args.baseCommit } : {}),
+        ...(args.baseSnapshot ? { baseSnapshot: args.baseSnapshot } : {}),
+        files: args.files,
+        ...(args.force ? { force: true } : {}),
+        _reqId: reqId,
+      },
+      reqId,
+      60_000,
+      "Sync push"
     );
   }
 

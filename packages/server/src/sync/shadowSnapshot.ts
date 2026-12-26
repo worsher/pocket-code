@@ -17,6 +17,7 @@ import {
 
 const exec = promisify(execFile);
 const SNAP_REF = "refs/pocket-code/worktree";
+export const PRE_PUSH_REF = "refs/pocket-code/pre-push";
 const MAX_BUFFER = 256 * 1024 * 1024;
 
 // 同步默认忽略:即使工作区没有 .gitignore(如 ensureGitRepo 后的 git init 仓库),
@@ -141,11 +142,12 @@ export interface SnapshotContentManifest {
   files: SnapshotManifestFile[];
 }
 
-/**
- * 对 repoDir 的当前工作区做零污染快照,提交到 refs/pocket-code/worktree。
- * 捕获已跟踪改动 + 未跟踪非忽略文件;遵守 .gitignore。
- */
-export async function createSnapshot(repoDir: string, stateRoot?: string): Promise<SnapshotResult> {
+async function createSnapshotAtRef(
+  repoDir: string,
+  ref: string,
+  message: string,
+  stateRoot?: string
+): Promise<SnapshotResult> {
   await ensureDefaultExcludes(repoDir, stateRoot);
   const snapDir = join(shadowGitDir(repoDir, stateRoot), "pocket-code");
   await mkdir(snapDir, { recursive: true });
@@ -158,7 +160,7 @@ export async function createSnapshot(repoDir: string, stateRoot?: string): Promi
   try {
     await git(repoDir, ["add", "-A"], env, stateRoot);
     const tree = (await git(repoDir, ["write-tree"], env, stateRoot)).trim();
-    let parent = await tryGit(repoDir, ["rev-parse", "--verify", "-q", SNAP_REF], stateRoot);
+    let parent = await tryGit(repoDir, ["rev-parse", "--verify", "-q", ref], stateRoot);
     // A pre-v2 private ref may still point at a plaintext credential.  Make the
     // next ref an orphan instead of keeping the sensitive commit reachable as
     // an ancestor.  sync-file independently enforces the path policy too.
@@ -167,14 +169,39 @@ export async function createSnapshot(repoDir: string, stateRoot?: string): Promi
     }
     const commitArgs = ["commit-tree", tree];
     if (parent) commitArgs.push("-p", parent);
-    commitArgs.push("-m", "pocket snapshot");
+    commitArgs.push("-m", message);
     const commit = (await git(repoDir, commitArgs, IDENTITY_ENV, stateRoot)).trim();
-    await git(repoDir, ["update-ref", SNAP_REF, commit], undefined, stateRoot);
+    await git(repoDir, ["update-ref", ref, commit], undefined, stateRoot);
     return { commit, parent: parent || null };
   } finally {
     await rm(snapIdx, { force: true });
     await rm(`${snapIdx}.lock`, { force: true });
   }
+}
+
+/**
+ * 对 repoDir 的当前工作区做零污染快照,提交到 refs/pocket-code/worktree。
+ * 捕获已跟踪改动 + 未跟踪非忽略文件;遵守 .gitignore。
+ */
+export async function createSnapshot(repoDir: string, stateRoot?: string): Promise<SnapshotResult> {
+  return createSnapshotAtRef(repoDir, SNAP_REF, "pocket snapshot", stateRoot);
+}
+
+/**
+ * 在反向 sync-push 写入磁盘前，对开发机当前工作区建立保护性快照
+ * refs/pocket-code/pre-push，便于随时无损回滚。
+ */
+export async function createPrePushSnapshot(
+  repoDir: string,
+  stateRoot?: string
+): Promise<{ ref: string; commit: string; parent: string | null }> {
+  const res = await createSnapshotAtRef(
+    repoDir,
+    PRE_PUSH_REF,
+    "pocket pre-push backup snapshot",
+    stateRoot
+  );
+  return { ref: PRE_PUSH_REF, ...res };
 }
 
 /**

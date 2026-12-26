@@ -1287,4 +1287,39 @@ describe("ServerConnection", () => {
     });
     await expect(pAdopt).resolves.toMatchObject({ cliSessionId: "cc_1" });
   });
+
+  it("supports syncPush RPC correlation", async () => {
+    vi.useFakeTimers();
+    const conn = new ServerConnection(makeConfig(), makeHandlers());
+    conn.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+
+    const pPush = conn.syncPush({
+      baseCommit: "a".repeat(40),
+      baseSnapshot: "b".repeat(64),
+      files: [{ path: "src/index.ts", status: "M", encoding: "base64", content: "eA==" }],
+    });
+    const req = JSON.parse(ws.sent.at(-1)!);
+    expect(req).toMatchObject({
+      type: "sync-push",
+      baseCommit: "a".repeat(40),
+      baseSnapshot: "b".repeat(64),
+    });
+    ws.receive({
+      type: "sync-push-result",
+      status: "applied",
+      commit: "c".repeat(40),
+      snapshot: "d".repeat(64),
+      prePushRef: "refs/pocket-code/pre-push",
+      applied: 1,
+      deleted: 0,
+      _reqId: req._reqId,
+    });
+    await expect(pPush).resolves.toMatchObject({
+      status: "applied",
+      prePushRef: "refs/pocket-code/pre-push",
+      applied: 1,
+    });
+  });
 });

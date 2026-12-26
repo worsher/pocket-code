@@ -195,6 +195,22 @@ export const SyncFileMessage = z.object({
   _reqId: optStr(),
 });
 
+export const SyncPushFileChange = z.object({
+  path: z.string().min(1).max(2048),
+  status: z.enum(["A", "M", "D"]),
+  encoding: z.literal("base64").optional(),
+  content: z.string().optional(),
+});
+
+export const SyncPushMessage = z.object({
+  type: z.literal("sync-push"),
+  baseCommit: optStr(64),
+  baseSnapshot: optStr(64),
+  files: z.array(SyncPushFileChange).max(2000),
+  force: z.boolean().optional(),
+  _reqId: optStr(128),
+});
+
 export const ReleaseWorkspaceWriterMessage = z.object({
   type: z.literal("workspace-writer-release"),
   projectId: z.string().uuid(),
@@ -352,6 +368,7 @@ export const WsMessage = z.discriminatedUnion("type", [
   AdoptCliSessionMessage,
   SyncPullMessage,
   SyncFileMessage,
+  SyncPushMessage,
   ReleaseWorkspaceWriterMessage,
   BindLinkedWorkspaceMessage,
   InspectWorkspaceSourceMessage,
@@ -368,6 +385,8 @@ export type ApprovalResponseMessageType = z.infer<typeof ApprovalResponseMessage
 export type SetApprovalPolicyMessageType = z.infer<typeof SetApprovalPolicyMessage>;
 export type ListCliSessionsMessageType = z.infer<typeof ListCliSessionsMessage>;
 export type AdoptCliSessionMessageType = z.infer<typeof AdoptCliSessionMessage>;
+export type SyncPushFileChangeType = z.infer<typeof SyncPushFileChange>;
+export type SyncPushMessageType = z.infer<typeof SyncPushMessage>;
 export type GitCredentialProviderType = z.infer<typeof GitCredentialProvider>;
 export type GitCredentialAuthKindType = z.infer<typeof GitCredentialAuthKind>;
 export type GitCredentialProfileType = z.infer<typeof GitCredentialProfile>;

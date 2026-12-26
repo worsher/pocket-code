@@ -59,7 +59,7 @@ import {
   type WorkspaceReplicaKindType,
   type WorkspaceSessionScopeType,
 } from "@pocket-code/wire";
-import { handleSyncPull, handleSyncFile } from "./sync/syncHandler.js";
+import { handleSyncPull, handleSyncFile, handleSyncPush } from "./sync/syncHandler.js";
 import { bindLinkedDirectory, inspectLinkedDirectorySource } from "./linkedImport.js";
 import { deleteSessionStream, getSessionStream, type SessionEventStream } from "./eventBuffer.js";
 import { mkdir, rm } from "fs/promises";
@@ -1582,6 +1582,49 @@ export function createMessageHandler(
                 _reqId: msg._reqId,
               });
             }
+            break;
+          }
+
+          case "sync-push": {
+            if (!workspaceFlags.syncV2) {
+              send({
+                type: "sync-push-result",
+                status: "error",
+                error: "Workspace v2 sync is disabled on this authority.",
+                _reqId: msg._reqId,
+              } satisfies ServerOutboundType);
+              break;
+            }
+            if (!session) {
+              send({
+                type: "sync-push-result",
+                status: "error",
+                error: "No session. Send init first.",
+                _reqId: msg._reqId,
+              } satisfies ServerOutboundType);
+              return;
+            }
+            if (!hasCurrentWriterGeneration(session)) {
+              send({
+                type: "sync-push-result",
+                status: "error",
+                error: "Workspace writer generation is stale; reconnect before pushing.",
+                _reqId: msg._reqId,
+              } satisfies ServerOutboundType);
+              return;
+            }
+            await handleSyncPush(
+              session.workspace,
+              {
+                baseCommit: msg.baseCommit ?? null,
+                baseSnapshot: msg.baseSnapshot ?? null,
+                files: msg.files,
+                force: msg.force,
+              },
+              send,
+              msg._reqId,
+              session.workspaceHandle?.stateRoot
+            );
             break;
           }
 

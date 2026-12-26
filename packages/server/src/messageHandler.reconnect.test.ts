@@ -156,7 +156,11 @@ vi.mock("./gitCredentials.js", () => ({
   migrateLegacyGitCredentials: vi.fn(async () => []),
 }));
 vi.mock("./nodeBackend.js", () => ({ createNodeBackend: vi.fn(() => ({})) }));
-vi.mock("./sync/syncHandler.js", () => ({ handleSyncPull: vi.fn(), handleSyncFile: vi.fn() }));
+vi.mock("./sync/syncHandler.js", () => ({
+  handleSyncPull: vi.fn(),
+  handleSyncFile: vi.fn(),
+  handleSyncPush: vi.fn(),
+}));
 
 const { createSession: createSessionMock } = await import("./agent.js");
 const { createMessageHandler } = await import("./messageHandler.js");

@@ -111,6 +111,19 @@ export const SyncFileContentMsg = z.object({
   _reqId: z.string().optional(),
 });
 
+export const SyncPushResultMsg = z.object({
+  type: z.literal("sync-push-result"),
+  status: z.enum(["applied", "conflict", "error"]),
+  commit: z.string().optional(),
+  snapshot: z.string().optional(),
+  prePushRef: z.string().optional(),
+  applied: z.number().int().nonnegative().optional(),
+  deleted: z.number().int().nonnegative().optional(),
+  conflicts: z.array(z.string()).optional(),
+  error: z.string().optional(),
+  _reqId: z.string().optional(),
+});
+
 export const WorkspaceWriterReleasedMsg = z.object({
   type: z.literal("workspace-writer-released"),
   projectId: z.string().uuid(),
@@ -274,6 +287,7 @@ export const ServerOutbound = z.union([
   FileContentMsg,
   SyncManifestMsg,
   SyncFileContentMsg,
+  SyncPushResultMsg,
   WorkspaceWriterReleasedMsg,
   SessionsListMsg,
   SessionDeletedMsg,
@@ -295,3 +309,4 @@ export type GitRpcErrorCodeType = z.infer<typeof GitRpcErrorCode>;
 export type GitRpcErrorType = z.infer<typeof GitRpcError>;
 export type GitCredentialResultMsgType = z.infer<typeof GitCredentialResultMsg>;
 export type GitOperationResultMsgType = z.infer<typeof GitOperationResultMsg>;
+export type SyncPushResultMsgType = z.infer<typeof SyncPushResultMsg>;

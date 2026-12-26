@@ -72,7 +72,11 @@ vi.mock("./gitCredentials.js", () => ({
   migrateLegacyGitCredentials: vi.fn(async () => []),
 }));
 vi.mock("./nodeBackend.js", () => ({ createNodeBackend: vi.fn(() => ({})) }));
-vi.mock("./sync/syncHandler.js", () => ({ handleSyncPull: vi.fn(), handleSyncFile: vi.fn() }));
+vi.mock("./sync/syncHandler.js", () => ({
+  handleSyncPull: vi.fn(),
+  handleSyncFile: vi.fn(),
+  handleSyncPush: vi.fn(),
+}));
 vi.mock("./workspaceFeatureFlags.js", () => ({
   getServerWorkspaceFeatureFlags: () => ({
     catalogV2: false,

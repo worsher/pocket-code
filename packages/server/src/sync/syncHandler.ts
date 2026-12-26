@@ -5,10 +5,17 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { mkdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import type { ServerOutboundType } from "@pocket-code/wire";
 import {
+  isBlockedSyncPath,
+  normalizeWorkspaceRelativePath,
+} from "@pocket-code/workspace-core";
+import { assertWorkspacePathNotSensitive } from "../sensitiveWorkspacePath.js";
+import { resolveWorkspaceRealPath } from "../workspaceRealPath.js";
+import {
+  createPrePushSnapshot,
   createSnapshot,
   changedFiles,
   describeSnapshot,
@@ -92,6 +99,155 @@ export async function handleSyncFile(
       type: "sync-file-content",
       path,
       error: err?.message ?? "read failed",
+      _reqId: reqId,
+    } satisfies ServerOutboundType);
+  }
+}
+
+export interface SyncPushFileInput {
+  path: string;
+  status: "A" | "M" | "D";
+  encoding?: "base64";
+  content?: string;
+}
+
+export interface SyncPushInput {
+  baseCommit?: string | null;
+  baseSnapshot?: string | null;
+  files: SyncPushFileInput[];
+  force?: boolean;
+}
+
+/**
+ * 处理反向 sync-push：
+ * 1. 全量校验路径（禁止越界、symlink 逃逸、敏感凭据及重复路径）；
+ * 2. 冲突检测（未指定 force 且 baseSnapshot 漂移时，仅当变更集无交集才允许自动合并）；
+ * 3. 落盘前先建立 refs/pocket-code/pre-push 保护性快照；
+ * 4. 应用 A/M/D 后重新拍摄影子快照并返回新 commit/snapshot。
+ */
+export async function handleSyncPush(
+  workspace: string,
+  input: SyncPushInput,
+  send: (msg: ServerOutboundType) => void,
+  reqId?: string,
+  stateRoot?: string
+): Promise<void> {
+  try {
+    const seen = new Set<string>();
+    const validated: Array<{
+      path: string;
+      absPath: string;
+      status: "A" | "M" | "D";
+      content?: string;
+    }> = [];
+
+    for (const file of input.files) {
+      const normalizedPath = normalizeWorkspaceRelativePath(file.path);
+      if (normalizedPath === ".") {
+        throw new Error(`Invalid sync-push path: ${file.path}`);
+      }
+      if (seen.has(normalizedPath)) {
+        throw new Error(`Duplicate sync-push path: ${normalizedPath}`);
+      }
+      assertWorkspacePathNotSensitive(normalizedPath);
+      if (isBlockedSyncPath(normalizedPath)) {
+        throw new Error(`Blocked sync-push path: ${normalizedPath}`);
+      }
+      if (file.status !== "D" && typeof file.content !== "string") {
+        throw new Error(`Missing base64 content for ${normalizedPath}`);
+      }
+      const absPath = await resolveWorkspaceRealPath(workspace, normalizedPath, {
+        allowMissing: true,
+      });
+      seen.add(normalizedPath);
+      validated.push({
+        path: normalizedPath,
+        absPath,
+        status: file.status,
+        content: file.content,
+      });
+    }
+
+    await ensureGitRepo(workspace, stateRoot);
+    const currentSnap = await createSnapshot(workspace, stateRoot);
+    const currentDesc = await describeSnapshot(workspace, currentSnap.commit, stateRoot);
+
+    if (
+      !input.force &&
+      input.baseSnapshot &&
+      input.baseSnapshot.toLowerCase() !== currentDesc.snapshot.toLowerCase()
+    ) {
+      const pushedPaths = new Set(validated.map((f) => f.path));
+      let conflicts: string[] | null = null;
+
+      if (input.baseCommit) {
+        try {
+          const desktopDiff = await changedFiles(
+            workspace,
+            input.baseCommit,
+            currentSnap.commit,
+            stateRoot
+          );
+          const overlap = desktopDiff
+            .map((entry) => entry.path)
+            .filter((p) => pushedPaths.has(p))
+            .sort();
+          if (overlap.length > 0) {
+            conflicts = overlap;
+          }
+        } catch {
+          conflicts = validated.map((f) => f.path).sort();
+        }
+      } else {
+        conflicts = validated.map((f) => f.path).sort();
+      }
+
+      if (conflicts && conflicts.length > 0) {
+        send({
+          type: "sync-push-result",
+          status: "conflict",
+          commit: currentSnap.commit,
+          snapshot: currentDesc.snapshot,
+          conflicts,
+          _reqId: reqId,
+        } satisfies ServerOutboundType);
+        return;
+      }
+    }
+
+    const prePush = await createPrePushSnapshot(workspace, stateRoot);
+    let applied = 0;
+    let deleted = 0;
+
+    for (const file of validated) {
+      if (file.status === "D") {
+        await rm(file.absPath, { force: true });
+        deleted++;
+        continue;
+      }
+      await mkdir(dirname(file.absPath), { recursive: true });
+      await writeFile(file.absPath, Buffer.from(file.content!, "base64"));
+      applied++;
+    }
+
+    const afterSnap = await createSnapshot(workspace, stateRoot);
+    const afterDesc = await describeSnapshot(workspace, afterSnap.commit, stateRoot);
+
+    send({
+      type: "sync-push-result",
+      status: "applied",
+      commit: afterSnap.commit,
+      snapshot: afterDesc.snapshot,
+      prePushRef: prePush.ref,
+      applied,
+      deleted,
+      _reqId: reqId,
+    } satisfies ServerOutboundType);
+  } catch (err: any) {
+    send({
+      type: "sync-push-result",
+      status: "error",
+      error: err?.message ?? "sync-push failed",
       _reqId: reqId,
     } satisfies ServerOutboundType);
   }
