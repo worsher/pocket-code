@@ -210,3 +210,61 @@ btn.addEventListener("click", () => {
     await adapter.writeFileBytes(relPath, encoder.encode(content));
   }
 }
+
+export async function seedTsxStarterProject(adapter: SyncFsAdapter): Promise<void> {
+  const encoder = new TextEncoder();
+  const files: Record<string, string> = {
+    "package.json": JSON.stringify(
+      {
+        name: "geek-tsx-demo",
+        private: true,
+        dependencies: {
+          react: "19.1.0",
+          "react-dom": "19.1.0",
+        },
+      },
+      null,
+      2
+    ),
+    "index.html": `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>React TSX Geek Preview</title>
+</head>
+<body style="margin:0;background:#0d1117;color:#e6edf3;font-family:-apple-system,sans-serif;">
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
+`,
+    "src/main.tsx": `import React, { useState } from "react";
+import { createRoot } from "react-dom/client";
+
+function App() {
+  const [count, setCount] = useState(0);
+  return (
+    <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
+      <div style={{ padding: 24, borderRadius: 12, background: "#161b22", border: "1px solid #30363d", textAlign: "center" }}>
+        <h1 style={{ margin: "0 0 8px" }}>esbuild-wasm TSX 预览</h1>
+        <p style={{ color: "#8b949e", margin: "0 0 14px" }}>直接在浏览器 OPFS 中编译运行 React + TypeScript</p>
+        <button
+          onClick={() => setCount((c) => c + 1)}
+          style={{ padding: "10px 18px", borderRadius: 8, border: "none", background: "#4f9cf9", color: "#071018", fontWeight: 600, cursor: "pointer" }}
+        >
+          点击计数：{count}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<App />);
+`,
+  };
+
+  for (const [relPath, content] of Object.entries(files)) {
+    await adapter.writeFileBytes(relPath, encoder.encode(content));
+  }
+}

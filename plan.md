@@ -33,9 +33,14 @@
   - **Wave 3B (`4712fda`)**：将 `previewBuilder` 纯逻辑抽离到 `@pocket-code/client-core` 并新增多文件 ES 模块 `importmap` 离线预览引擎；为 `packages/web` 接入 `@pocket-code/workspace-core` + OPFS 持久化适配器、双向同步 UI、沙盒 `iframe` 离线预览以及登录页「离线 Geek 应急模式」入口。
   - **Wave 3C**：补齐开源治理与发布资产（`NOTICE`、`SECURITY.md`、`CONTRIBUTING.md`、`docker/.env.example`、`docs/self-hosting.md`），CI 新增 `docker-build`（验证 Relay/Server 镜像）与 `dependency-audit`（关键依赖审计）任务，更新 `README.md` 与 `plan.md`。
 
+## Stage 4：远程预览加固 + Web 多项目/会话管理 + Geek 进阶（当前已完成）
+
+- **Wave 4A (`d8a995f`)**：修复 Relay 远程预览链路（支持 `/relay/t/` 与 `/t/` 双前缀、剥离内部 `pc_tunnel`/`pc_tunnel_token` Cookie 防泄漏、禁止 `pc_tunnel` 劫持 PWA 与 `/api/push/` 路由、新增 `/__pc/exit-tunnel` 逃生出口、502 返回可读错误原因）；抽离共享 `tunnelUrl.ts` 到 `@pocket-code/client-core` 并为 Web 新增 **预览** 标签页。
+- **Wave 4B (`493f3a1`)**：为 `list-sessions`/`delete-session` 补齐 `_reqId` 关联，Web 端新增 **项目 / 会话** 管理弹窗（支持历史会话切换/删除、Workspace v2 多项目切换与绑定开发机本地目录）。
+- **Wave 4C**：为 Web Geek 模式接入 `esbuild-wasm` 同源 iframe 编译器（支持 TS/TSX/JSX + React 演示项目，复用共享 `createBuildSession`）与基于同构 `@pocket-code/agent-core` 的离线 **BYOK AI 助手**（直读/写浏览器 OPFS 文件）。
+
 ## 后续可选演进方向
 
-- Web 端接入 `esbuild-wasm` Web Worker 编译 TypeScript / JSX / Tailwind 离线项目（复用已抽离的 `createBuildSession` 协议）。
 - 服务端接入正式 VAPID 推送发送器（`web-push` 或 RFC 8291/8292），在连接断开时向已订阅设备推送审批与完成通知。
 - 面向公开发布执行首轮 `v0.3.0` Tag 与 GitHub Release，视社区反馈评估 `packages/libpocket-core` 是否独立归档。
 

@@ -44,3 +44,7 @@ pnpm-debug.log*
 
 # debug artifacts
 **/bugreport-*.zip
+
+# generated web preview builder assets (esbuild-wasm)
+packages/web/public/preview-builder/builder.html
+packages/web/public/preview-builder/esbuild.wasm

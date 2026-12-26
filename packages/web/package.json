@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "sync-preview-assets": "node scripts/sync-esbuild-assets.mjs",
+    "build": "node scripts/sync-esbuild-assets.mjs && tsc --noEmit && vite build",
     "test": "vitest run src"
   },
   "dependencies": {
+    "@pocket-code/agent-core": "workspace:*",
     "@pocket-code/client-core": "workspace:*",
     "@pocket-code/wire": "workspace:*",
     "@pocket-code/workspace-core": "workspace:*",
@@ -19,6 +21,7 @@
     "@types/react": "~19.1.0",
     "@types/react-dom": "~19.1.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "esbuild-wasm": "0.28.1",
     "typescript": "~5.9.2",
     "vite": "^7.0.0",
     "vitest": "^4.0.18"

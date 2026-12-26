@@ -1,0 +1,131 @@
+<!doctype html>
+<!-- Web Geek esbuild-wasm builder (same-origin iframe executor).
+     Speaks the exact BuilderMsg / HostMsg JSON protocol shared with @pocket-code/client-core createBuildSession.
+     Generated output builder.html / esbuild.wasm are gitignored. -->
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script>{{ESBUILD_BROWSER_JS}}</script>
+<script>
+(function () {
+  "use strict";
+  var pending = {};
+  var nextId = 1;
+
+  function post(obj) {
+    window.parent.postMessage(JSON.stringify(obj), window.location.origin);
+  }
+
+  window.addEventListener("message", function (ev) {
+    if (ev.source !== window.parent) return;
+    if (ev.origin !== window.location.origin) return;
+    var m;
+    try {
+      m = typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
+    } catch (e) {
+      return;
+    }
+    if (!m || typeof m !== "object") return;
+    if (m.type === "start") {
+      runBuild(m.entryJs);
+      return;
+    }
+    if (typeof m.id !== "number") return;
+    if (m.type === "fetch") {
+      fetch(m.url)
+        .then(function (r) {
+          if (!r.ok) {
+            post({ id: m.id, type: "fetched", url: m.url, ok: false, status: r.status });
+            return null;
+          }
+          return r.text().then(function (t) {
+            post({ id: m.id, type: "fetched", url: m.url, ok: true, status: r.status, content: t });
+          });
+        })
+        .catch(function () {
+          post({ id: m.id, type: "fetched", url: m.url, ok: false, status: 0 });
+        });
+      return;
+    }
+    var p = pending[m.id];
+    if (p) {
+      delete pending[m.id];
+      p.resolve(m);
+    }
+  });
+
+  function rpc(type, payload) {
+    return new Promise(function (resolve) {
+      var id = nextId++;
+      pending[id] = { resolve: resolve };
+      payload.id = id;
+      payload.type = type;
+      post(payload);
+    });
+  }
+
+  function b64ToU8(b64) {
+    var bin = atob(b64);
+    var u8 = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    return u8;
+  }
+
+  function runBuild(entryJs) {
+    esbuild
+      .build({
+        entryPoints: [entryJs],
+        bundle: true,
+        write: false,
+        format: "esm",
+        outdir: "assets",
+        logLevel: "silent",
+        plugins: [
+          {
+            name: "pc-web-bridge",
+            setup: function (b) {
+              b.onResolve({ filter: /.*/ }, function (args) {
+                return rpc("resolve", { path: args.path, importer: args.importer || "" }).then(function (r) {
+                  if (r.error) return { errors: [{ text: r.error }] };
+                  return { path: r.path, namespace: "pc" };
+                });
+              });
+              b.onLoad({ filter: /.*/, namespace: "pc" }, function (args) {
+                return rpc("load", { path: args.path }).then(function (r) {
+                  if (r.error) return { errors: [{ text: r.error }] };
+                  return {
+                    contents: r.binary ? b64ToU8(r.contents) : r.contents,
+                    loader: r.loader,
+                  };
+                });
+              });
+            },
+          },
+        ],
+      })
+      .then(function (result) {
+        for (var i = 0; i < result.outputFiles.length; i++) {
+          var f = result.outputFiles[i];
+          post({ type: "dist", path: f.path.replace(/^\//, ""), content: f.text });
+        }
+        var warnings = [];
+        for (var j = 0; j < result.warnings.length; j++) warnings.push(result.warnings[j].text);
+        post({ type: "done", warnings: warnings });
+      })
+      .catch(function (e) {
+        post({ type: "error", message: String((e && e.message) || e) });
+      });
+  }
+
+  esbuild
+    .initialize({ wasmURL: "./esbuild.wasm" })
+    .then(function () {
+      post({ type: "ready" });
+    })
+    .catch(function () {
+      post({ type: "error", message: "Web esbuild-wasm 构建器初始化失败" });
+    });
+})();
+</script>
+</body>
+</html>

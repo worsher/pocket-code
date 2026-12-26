@@ -1250,3 +1250,52 @@ button, select, input, textarea { font: inherit; }
   border-radius: 6px;
   font-size: 12px;
 }
+
+/* Geek Offline BYOK AI Drawer */
+.geek-ai-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  max-height: 44%;
+}
+.geek-ai-config {
+  display: grid;
+  grid-template-columns: 1.4fr 0.8fr 1fr;
+  gap: 6px;
+}
+.geek-ai-config input, .geek-ai-input input {
+  padding: 5px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: 5px;
+  font-size: 12px;
+  min-width: 0;
+}
+.geek-ai-logs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  max-height: 150px;
+  padding: 4px 0;
+}
+.geek-ai-msg {
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.geek-ai-msg.user { background: rgba(79, 156, 249, 0.16); color: var(--fg); align-self: flex-end; }
+.geek-ai-msg.assistant { background: var(--bg); border: 1px solid var(--border); }
+.geek-ai-msg.tool { font-family: var(--mono); font-size: 11px; color: var(--fg-dim); }
+.geek-ai-input { display: flex; gap: 6px; }
+.geek-ai-input input { flex: 1; }
+@media (max-width: 899px) {
+  .geek-ai-config { grid-template-columns: 1fr; }
+}

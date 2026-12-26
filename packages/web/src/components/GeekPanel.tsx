@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { buildLocalPreviewDocument } from "@pocket-code/client-core";
+import type { CoreMessage } from "@pocket-code/agent-core";
 import {
   applySyncPullToFs,
   collectSyncPushChanges,
@@ -12,8 +13,11 @@ import {
   loadWebSyncMeta,
   saveWebSyncMeta,
   seedStarterProject,
+  seedTsxStarterProject,
   type WebSyncMeta,
 } from "../opfsSyncFs";
+import { compileWithWebEsbuild, needsEsbuildCompile } from "../webEsbuildPreview";
+import { runWebGeekTurn } from "../webGeekAgent";
 import type { WebAgentStore } from "../webAgentStore";
 
 interface Props {
@@ -40,6 +44,24 @@ export default function GeekPanel({ store }: Props) {
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewWarnings, setPreviewWarnings] = useState<string[]>([]);
   const [previewError, setPreviewError] = useState("");
+  const [usesEsbuild, setUsesEsbuild] = useState(false);
+
+  // Offline BYOK AI assistant state
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiBaseUrl, setAiBaseUrl] = useState(
+    () => sessionStorage.getItem("pc_geek_base_url") || "https://api.openai.com/v1"
+  );
+  const [aiModel, setAiModel] = useState(
+    () => sessionStorage.getItem("pc_geek_model") || "gpt-4o-mini"
+  );
+  const [aiApiKey, setAiApiKey] = useState(
+    () => sessionStorage.getItem("pc_geek_api_key") || ""
+  );
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiLogs, setAiLogs] = useState<Array<{ role: "user" | "assistant" | "tool"; text: string }>>([]);
+  const aiHistoryRef = useRef<CoreMessage[]>([]);
+  const aiAbortRef = useRef<AbortController | null>(null);
 
   // Subscribe to store connection updates when mounted inside connected shell.
   const [reactiveConnected, setReactiveConnected] = useState(
@@ -98,8 +120,15 @@ export default function GeekPanel({ store }: Props) {
         if (raw) fileMap[rel] = TEXT_DECODER.decode(raw);
       }
       if (Object.keys(fileMap).length === 0) {
+        setUsesEsbuild(false);
         setPreviewHtml("");
         setPreviewWarnings([]);
+        setPreviewError("");
+        return;
+      }
+      const needEsbuild = needsEsbuildCompile(fileMap);
+      setUsesEsbuild(needEsbuild);
+      if (needEsbuild) {
         setPreviewError("");
         return;
       }
@@ -192,6 +221,98 @@ export default function GeekPanel({ store }: Props) {
       setStatus("已初始化离线演示项目");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function initTsxStarter() {
+    if (!adapter) return;
+    setBusy(true);
+    setError("");
+    try {
+      await seedTsxStarterProject(adapter);
+      await refreshFilesAndPreview(adapter, "src/main.tsx");
+      setStatus("已初始化 React TSX 演示（点击「ESBuild 编译预览」）");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runEsbuildCompile() {
+    if (!adapter) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (dirty && selectedPath) {
+        await adapter.writeFileBytes(selectedPath, TEXT_ENCODER.encode(editorText));
+        setDirty(false);
+      }
+      const res = await compileWithWebEsbuild(adapter, (msg) => setStatus(msg));
+      if (res.ok) {
+        setPreviewHtml(res.html);
+        setPreviewWarnings(res.warnings);
+        setPreviewError("");
+        setStatus("esbuild-wasm 编译预览成功");
+      } else {
+        setPreviewError(res.error);
+        setStatus("esbuild-wasm 编译失败");
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendGeekAi() {
+    if (!adapter || aiBusy) return;
+    const prompt = aiPrompt.trim();
+    if (!prompt || !aiApiKey.trim()) return;
+    sessionStorage.setItem("pc_geek_base_url", aiBaseUrl.trim());
+    sessionStorage.setItem("pc_geek_model", aiModel.trim());
+    sessionStorage.setItem("pc_geek_api_key", aiApiKey.trim());
+
+    setAiPrompt("");
+    setAiBusy(true);
+    setAiLogs((prev) => [...prev, { role: "user", text: prompt }, { role: "assistant", text: "" }]);
+    const abort = new AbortController();
+    aiAbortRef.current = abort;
+
+    try {
+      const result = await runWebGeekTurn({
+        adapter,
+        cfg: {
+          baseUrl: aiBaseUrl.trim(),
+          apiKey: aiApiKey.trim(),
+          model: aiModel.trim(),
+        },
+        history: aiHistoryRef.current,
+        userMessage: prompt,
+        signal: abort.signal,
+        onEvent(ev) {
+          if (ev.type === "text-delta") {
+            setAiLogs((prev) => {
+              const next = prev.slice();
+              const last = next[next.length - 1];
+              if (last && last.role === "assistant") {
+                next[next.length - 1] = { ...last, text: last.text + ev.text };
+              }
+              return next;
+            });
+          } else if (ev.type === "tool-call") {
+            setAiLogs((prev) => [
+              ...prev,
+              { role: "tool", text: `⚙ ${ev.name} ${JSON.stringify(ev.args)}` },
+              { role: "assistant", text: "" },
+            ]);
+          }
+        },
+      });
+      aiHistoryRef.current = result.messages;
+      if (result.errorMessage) {
+        setAiLogs((prev) => [...prev, { role: "assistant", text: `Error: ${result.errorMessage}` }]);
+      }
+      await refreshFilesAndPreview(adapter, selectedPath);
+    } finally {
+      aiAbortRef.current = null;
+      setAiBusy(false);
     }
   }
 
@@ -379,7 +500,15 @@ export default function GeekPanel({ store }: Props) {
                 disabled={busy || !adapter}
                 onClick={() => void initStarter()}
               >
-                初始化演示项目
+                JS 演示
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy || !adapter}
+                onClick={() => void initTsxStarter()}
+              >
+                TSX 演示
               </button>
               <button
                 type="button"
@@ -444,16 +573,94 @@ export default function GeekPanel({ store }: Props) {
 
         <section className="geek-preview-pane">
           <div className="geek-pane-head">
-            <span>离线预览（沙盒 iframe）</span>
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={!adapter}
-              onClick={() => void rebuildPreview()}
-            >
-              刷新预览
-            </button>
+            <span>离线预览（{usesEsbuild ? "esbuild-wasm TS/TSX" : "沙盒 iframe"}）</span>
+            <div className="modal-head-actions">
+              <button
+                type="button"
+                className={`btn-secondary${aiOpen ? " active" : ""}`}
+                onClick={() => setAiOpen((v) => !v)}
+              >
+                BYOK 助手
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy || !adapter}
+                onClick={() => void runEsbuildCompile()}
+              >
+                ESBuild 编译预览
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={!adapter}
+                onClick={() => void rebuildPreview()}
+              >
+                刷新预览
+              </button>
+            </div>
           </div>
+          {aiOpen && (
+            <div className="geek-ai-drawer">
+              <div className="geek-ai-config">
+                <input
+                  value={aiBaseUrl}
+                  onChange={(e) => setAiBaseUrl(e.target.value)}
+                  placeholder="Base URL (OpenAI 兼容)"
+                />
+                <input
+                  value={aiModel}
+                  onChange={(e) => setAiModel(e.target.value)}
+                  placeholder="模型名"
+                />
+                <input
+                  type="password"
+                  value={aiApiKey}
+                  onChange={(e) => setAiApiKey(e.target.value)}
+                  placeholder="API Key（仅存 sessionStorage）"
+                />
+              </div>
+              {aiLogs.length > 0 && (
+                <div className="geek-ai-logs">
+                  {aiLogs
+                    .filter((l) => l.text)
+                    .map((l, i) => (
+                      <div key={i} className={`geek-ai-msg ${l.role}`}>
+                        {l.text}
+                      </div>
+                    ))}
+                </div>
+              )}
+              <div className="geek-ai-input">
+                <input
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) void sendGeekAi();
+                  }}
+                  placeholder="直接对本地 OPFS 文件下达修改指令…"
+                />
+                {aiBusy ? (
+                  <button
+                    type="button"
+                    className="btn-deny"
+                    onClick={() => aiAbortRef.current?.abort()}
+                  >
+                    停止
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-primary-sm"
+                    disabled={!aiPrompt.trim() || !aiApiKey.trim() || !adapter}
+                    onClick={() => void sendGeekAi()}
+                  >
+                    发送
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           {previewWarnings.length > 0 && (
             <div className="geek-warnings">{previewWarnings.join(" · ")}</div>
           )}
@@ -468,7 +675,9 @@ export default function GeekPanel({ store }: Props) {
             />
           ) : (
             <div className="geek-preview-empty">
-              拉取包含 index.html 的项目，或点击「初始化演示项目」即可离线预览。
+              {usesEsbuild
+                ? "检测到 TS/TSX/JSX 文件，点击右上角「ESBuild 编译预览」即可构建运行。"
+                : "拉取包含 index.html 的项目，或点击「JS 演示」/「TSX 演示」即可离线预览。"}
             </div>
           )}
         </section>
