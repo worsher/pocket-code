@@ -66,7 +66,10 @@ button, select, input, textarea { font: inherit; }
   justify-content: center;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: 20px;
+  padding: calc(20px + env(safe-area-inset-top, 0px))
+    calc(20px + env(safe-area-inset-right, 0px))
+    calc(20px + env(safe-area-inset-bottom, 0px))
+    calc(20px + env(safe-area-inset-left, 0px));
 }
 .connect-card {
   width: 100%;
@@ -149,7 +152,10 @@ button, select, input, textarea { font: inherit; }
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 14px;
+  padding: calc(10px + env(safe-area-inset-top, 0px))
+    calc(14px + env(safe-area-inset-right, 0px))
+    10px
+    calc(14px + env(safe-area-inset-left, 0px));
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -938,7 +944,9 @@ button, select, input, textarea { font: inherit; }
     flex-shrink: 0;
     background: var(--bg-panel);
     border-top: 1px solid var(--border);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
   }
   .mobile-bottom-nav button {
     flex: 1;
@@ -970,7 +978,12 @@ button, select, input, textarea { font: inherit; }
   .mobile-back-btn { display: inline-flex; }
 
   .modal-backdrop { align-items: flex-end; padding: 0; }
-  .modal-sheet { max-width: 100%; border-radius: 16px 16px 0 0; max-height: 85dvh; }
+  .modal-sheet {
+    max-width: 100%;
+    border-radius: 16px 16px 0 0;
+    max-height: 85dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 /* Geek Panel (OPFS + Bidirectional Shadow Sync + Offline Preview) */
