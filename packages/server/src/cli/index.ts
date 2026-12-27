@@ -22,7 +22,9 @@ export {
   codexAdapter,
   geminiAdapter,
   discoverLocalCliSessions,
+  readLocalCliSessionMessages,
   type LocalCliSessionInfo,
+  type ImportedCliMessage,
 } from "@pocket-code/cli-agent";
 export type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec } from "@pocket-code/cli-agent";
 

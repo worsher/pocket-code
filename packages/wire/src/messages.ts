@@ -339,6 +339,7 @@ export const SetApprovalPolicyMessage = z.object({
 
 export const ListCliSessionsMessage = z.object({
   type: z.literal("list-cli-sessions"),
+  scope: z.enum(["workspace", "all"]).optional(),
   _reqId: optStr(128),
 });
 
@@ -346,6 +347,8 @@ export const AdoptCliSessionMessage = z.object({
   type: z.literal("adopt-cli-session"),
   provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
   cliSessionId: z.string().min(1).max(256),
+  workspace: optStr(4096),
+  importHistory: z.boolean().optional(),
   _reqId: optStr(128),
 });
 

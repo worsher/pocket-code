@@ -25,8 +25,11 @@ const { fullText, cliSessionId } = await runCliAgent(
 ## 各适配器要点
 
 - **claude-code**:`--output-format stream-json`;`supportsResume: true`(捕获 init 消息的 session_id → 下轮 `--resume`)。spawn 前清除宿主 shell 的 `ANTHROPIC_*` 环境变量,防止残留配置劫持 CLI(真机案例:`ANTHROPIC_MODEL` 指向已下线模型 → 404)。
-- **codex / gemini-cli**:无原生续接(`supportsResume: false`),跨轮记忆由调用方注入(如把近几轮对话摘要拼进 userMessage)。
+- **codex**:`supportsResume: true`(`exec` 模式下走 `codex exec resume <id>`, `app-server` 模式下走 `thread/resume`)。
+- **gemini-cli**:无原生续接(`supportsResume: false`),跨轮记忆由调用方注入(如把近几轮对话摘要拼进 userMessage)。
 - **antigravity (`agy acp`)**:官方 ACP stdio JSON-RPC 2.0 协议;`supportsResume: true`(捕获 `session/new` 返回的 `sessionId` → 下轮 `session/resume`,失败自动回退 `session/new`)。支持 `plan`/`safe`/`auto-edit`/`full-auto` 四档审批策略,不读取任何 OAuth/keyring 凭据文件。
+- `discoverLocalCliSessions`:支持按当前目录或全机(`includeAllWorkspaces`)只读扫描 Claude/Codex/Gemini 及 `agy conversations list`。
+- `readLocalCliSessionMessages`:只读解析 Claude/Codex/Gemini 的最近 user/assistant 对话用于界面回显(绝不读取凭据或 Antigravity 私有 DB)。
 - gemini 与 antigravity 均用 `createParser`(每次运行新建解析器,状态互不串扰)。
 
 ## 测试

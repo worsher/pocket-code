@@ -4,7 +4,7 @@
 
 import { createSession, runAgent, type AgentSession } from "./agent.js";
 import { ApprovalCoordinator, defaultApprovalMode } from "./approvalCoordinator.js";
-import { discoverLocalCliSessions } from "./cli/index.js";
+import { discoverLocalCliSessions, readLocalCliSessionMessages } from "./cli/index.js";
 import { getServerV2Root, getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
 import { buildToolRegistry } from "@pocket-code/agent-core";
 import { createNodeBackend } from "./nodeBackend.js";
@@ -35,6 +35,7 @@ import {
   deleteSession,
   claimTurnJournal,
   completeTurnJournal,
+  saveSession,
   saveSessionGoal,
   saveSessionCliSessions,
   getWorkspaceAuthorityId,
@@ -48,7 +49,7 @@ import {
   commitGitWorkspaceImport,
   type WorkspaceImportSourceRecord,
 } from "./db.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createGoal, goalUpdatedEvent, clearedEvent, type GoalState } from "./goal/types.js";
 import { runGoalDriver } from "./goal/driver.js";
 import { checkQuota, incrementUsage, getUserQuota } from "./resourceLimits.js";
@@ -62,7 +63,7 @@ import {
 import { handleSyncPull, handleSyncFile, handleSyncPush } from "./sync/syncHandler.js";
 import { bindLinkedDirectory, inspectLinkedDirectorySource } from "./linkedImport.js";
 import { deleteSessionStream, getSessionStream, type SessionEventStream } from "./eventBuffer.js";
-import { mkdir, rm } from "fs/promises";
+import { mkdir, rm, stat } from "fs/promises";
 import { join } from "path";
 import {
   deriveSourceIdentity,
@@ -1976,7 +1977,9 @@ export function createMessageHandler(
               send({ type: "error", error: "No session. Send init first." });
               return;
             }
-            const found = await discoverLocalCliSessions(session.workspace);
+            const found = await discoverLocalCliSessions(session.workspace, {
+              includeAllWorkspaces: msg.scope === "all",
+            });
             send({
               type: "cli-sessions-list",
               sessions: found,
@@ -1990,15 +1993,93 @@ export function createMessageHandler(
               send({ type: "error", error: "No session. Send init first." });
               return;
             }
+            const requestedWorkspace = msg.workspace?.trim() || "";
+            let targetProjectId: string | undefined;
+
+            if (
+              auth &&
+              requestedWorkspace &&
+              requestedWorkspace !== session.workspace &&
+              workspaceFlags.importV2 &&
+              options?.allowLinkedWorkspaceBinding &&
+              replicaKind === "dev-binding"
+            ) {
+              try {
+                const info = await stat(requestedWorkspace);
+                if (info.isDirectory()) {
+                  const bindRes = await bindLinkedDirectory({
+                    userId: auth.userId,
+                    projectId: randomUUID(),
+                    path: requestedWorkspace,
+                  });
+                  if (bindRes.status === "imported") {
+                    targetProjectId = bindRes.committed.project.projectId;
+                  } else if (
+                    bindRes.status === "confirmation-required" &&
+                    bindRes.existingProjectId
+                  ) {
+                    targetProjectId = bindRes.existingProjectId;
+                  }
+                }
+              } catch {
+                /* keep current workspace if requested directory cannot be bound */
+              }
+            }
+
+            const importedMessages =
+              msg.importHistory === false
+                ? []
+                : await readLocalCliSessionMessages(msg.provider, msg.cliSessionId, {
+                    workspace: requestedWorkspace || session.workspace,
+                  });
+
+            if (auth && targetProjectId) {
+              const switchedSessionId = randomUUID();
+              saveSession(
+                switchedSessionId,
+                auth.userId,
+                importedMessages,
+                msg.provider,
+                targetProjectId
+              );
+              saveSessionCliSessions(switchedSessionId, {
+                [msg.provider]: msg.cliSessionId,
+              });
+              send({
+                type: "cli-session-adopted",
+                provider: msg.provider,
+                cliSessionId: msg.cliSessionId,
+                messages: importedMessages,
+                workspace: requestedWorkspace,
+                switchedProjectId: targetProjectId,
+                switchedSessionId,
+                ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+              } satisfies ServerOutboundType);
+              break;
+            }
+
             session.cliSessions = {
               ...(session.cliSessions ?? {}),
               [msg.provider]: msg.cliSessionId,
             };
+            session.modelKey = msg.provider;
+            if (importedMessages.length > 0 && session.messages.length === 0) {
+              session.messages = importedMessages;
+              saveSession(
+                session.sessionId,
+                session.userId,
+                session.messages,
+                session.modelKey,
+                session.projectId
+              );
+            }
             saveSessionCliSessions(session.sessionId, session.cliSessions);
             send({
               type: "cli-session-adopted",
               provider: msg.provider,
               cliSessionId: msg.cliSessionId,
+              messages: importedMessages,
+              workspace: session.workspace,
               ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
             break;

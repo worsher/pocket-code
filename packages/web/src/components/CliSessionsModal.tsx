@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useWebAgent } from "../useWebAgent";
 import type { CliProvider, WebAgentStore } from "../webAgentStore";
 
+type ScanScope = "all" | "workspace";
+
 function formatRelativeTime(ts: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return "刚刚";
@@ -18,16 +20,20 @@ export default function CliSessionsModal({
   onClose(): void;
 }) {
   const state = useWebAgent(store);
+  const [scope, setScope] = useState<ScanScope>("all");
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
 
   useEffect(() => {
-    void store.loadCliSessions();
-  }, [store]);
+    void store.loadCliSessions(scope);
+  }, [store, scope]);
 
-  async function adopt(provider: CliProvider, sessionId: string) {
+  async function adopt(provider: CliProvider, sessionId: string, workspace?: string) {
     setAdoptingId(`${provider}:${sessionId}`);
     try {
-      await store.adoptCliSession(provider, sessionId);
+      await store.adoptCliSession(provider, sessionId, {
+        ...(workspace ? { workspace } : {}),
+        importHistory: true,
+      });
       onClose();
     } catch {
       /* error surfaced via store.actionError */
@@ -46,7 +52,7 @@ export default function CliSessionsModal({
               type="button"
               className="btn-secondary"
               disabled={state.cliSessionsLoading || !state.connected}
-              onClick={() => void store.loadCliSessions()}
+              onClick={() => void store.loadCliSessions(scope)}
             >
               刷新
             </button>
@@ -54,6 +60,22 @@ export default function CliSessionsModal({
               关闭
             </button>
           </div>
+        </div>
+        <div className="cli-scope-tabs">
+          <button
+            type="button"
+            className={scope === "all" ? "active" : ""}
+            onClick={() => setScope("all")}
+          >
+            全部本机
+          </button>
+          <button
+            type="button"
+            className={scope === "workspace" ? "active" : ""}
+            onClick={() => setScope("workspace")}
+          >
+            当前目录
+          </button>
         </div>
         <div className="modal-body">
           {state.cliSessionsLoading && <div className="modal-empty">正在扫描本机 CLI 会话…</div>}
@@ -63,7 +85,9 @@ export default function CliSessionsModal({
           {!state.cliSessionsLoading &&
             !state.cliSessionsError &&
             state.cliSessions.length === 0 && (
-              <div className="modal-empty">未扫描到可接管的本地 CLI 会话（Claude / Codex / Gemini）</div>
+              <div className="modal-empty">
+                未扫描到可接管的本地 CLI 会话（Claude / Codex / Gemini / Antigravity agy）
+              </div>
             )}
           {!state.cliSessionsLoading && state.cliSessions.length > 0 && (
             <ul className="cli-session-list">
@@ -80,15 +104,15 @@ export default function CliSessionsModal({
                         <span className="cli-time">{formatRelativeTime(s.updatedAt)}</span>
                       </div>
                       <div className="cli-title">{s.title || s.sessionId}</div>
-                      <div className="cli-workspace">{s.workspace}</div>
+                      {s.workspace && <div className="cli-workspace">{s.workspace}</div>}
                     </div>
                     <button
                       type="button"
                       className="btn-primary-sm"
                       disabled={adoptingId === key || !state.connected}
-                      onClick={() => void adopt(s.provider, s.sessionId)}
+                      onClick={() => void adopt(s.provider, s.sessionId, s.workspace)}
                     >
-                      {isActive ? "已接管" : adoptingId === key ? "接管中…" : "接管会话"}
+                      {isActive ? "已接管" : adoptingId === key ? "导入中…" : "接管并导入"}
                     </button>
                   </li>
                 );

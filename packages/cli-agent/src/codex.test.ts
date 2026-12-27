@@ -146,4 +146,34 @@ describe("codexAdapter.buildSpawn", () => {
     const spec = codexAdapter.buildSpawn("msg", { workspace: "/ws", customPrompt: "rules" });
     expect(spec.args[spec.args.length - 1]).toBe("## Project Instructions\nrules\n\nmsg");
   });
+
+  it("supports resume in both exec and app-server modes", () => {
+    expect(codexAdapter.supportsResume).toBe(true);
+    const execSpec = codexAdapter.buildSpawn("follow up", {
+      workspace: "/ws",
+      resumeSessionId: "cx_prev_1",
+    });
+    expect(execSpec.args).toEqual([
+      "exec",
+      "resume",
+      "--json",
+      "--skip-git-repo-check",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "cx_prev_1",
+      "follow up",
+    ]);
+
+    const appSpec = codexAdapter.buildSpawn("follow up", {
+      workspace: "/ws",
+      approvalMode: "safe",
+      resumeSessionId: "cx_prev_2",
+    });
+    expect(appSpec.args).toEqual(["app-server"]);
+    expect(JSON.parse(appSpec.initialStdinLines![1])).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "thread/resume",
+      params: { threadId: "cx_prev_2" },
+    });
+  });
 });

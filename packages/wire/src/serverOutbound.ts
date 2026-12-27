@@ -265,10 +265,19 @@ export const CliSessionsListMsg = z.object({
   _reqId: z.string().optional(),
 });
 
+export const ImportedCliMessage = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+});
+
 export const CliSessionAdoptedMsg = z.object({
   type: z.literal("cli-session-adopted"),
   provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
   cliSessionId: z.string(),
+  messages: z.array(ImportedCliMessage).optional(),
+  workspace: z.string().optional(),
+  switchedProjectId: z.string().optional(),
+  switchedSessionId: z.string().optional(),
   _reqId: z.string().optional(),
 });
 

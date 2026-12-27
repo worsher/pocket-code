@@ -194,8 +194,9 @@ describe("WebAgentStore", () => {
       changeType: "modified",
     });
 
-    const listP = store.loadCliSessions();
+    const listP = store.loadCliSessions("all");
     const listFrame = JSON.parse(ws.sent.at(-1)!);
+    expect(listFrame).toMatchObject({ type: "list-cli-sessions", scope: "all" });
     ws.receive({
       type: "cli-sessions-list",
       _reqId: listFrame._reqId,
@@ -212,17 +213,28 @@ describe("WebAgentStore", () => {
     await listP;
     expect(store.getState().cliSessions).toHaveLength(1);
 
-    const adoptP = store.adoptCliSession("claude-code", "cli_abc");
+    const adoptP = store.adoptCliSession("claude-code", "cli_abc", {
+      workspace: "/repo",
+      importHistory: true,
+    });
     const adoptFrame = JSON.parse(ws.sent.at(-1)!);
     expect(adoptFrame).toMatchObject({
       type: "adopt-cli-session",
       provider: "claude-code",
       cliSessionId: "cli_abc",
+      workspace: "/repo",
+      importHistory: true,
     });
     ws.receive({
       type: "cli-session-adopted",
       provider: "claude-code",
       cliSessionId: "cli_abc",
+      messages: [
+        { role: "user", content: "old question" },
+        { role: "assistant", content: "old answer" },
+      ],
+      switchedProjectId: "22222222-2222-4222-8222-222222222222",
+      switchedSessionId: "s_switched",
       _reqId: adoptFrame._reqId,
     });
     await adoptP;
@@ -230,6 +242,12 @@ describe("WebAgentStore", () => {
       provider: "claude-code",
       cliSessionId: "cli_abc",
     });
+    expect(store.getState().projectId).toBe("22222222-2222-4222-8222-222222222222");
+    expect(store.getState().sessionId).toBe("s_switched");
+    expect(store.getState().messages.map((m) => `${m.role}:${m.content}`)).toEqual([
+      "user:old question",
+      "assistant:old answer",
+    ]);
 
     store.startNewSession();
     expect(store.getState().sessionId).toBeNull();

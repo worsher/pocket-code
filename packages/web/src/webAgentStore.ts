@@ -343,10 +343,10 @@ export class WebAgentStore {
     }
   }
 
-  async loadCliSessions(): Promise<void> {
+  async loadCliSessions(scope?: "workspace" | "all"): Promise<void> {
     this.setState({ cliSessionsLoading: true, cliSessionsError: null });
     try {
-      const resp = await this.conn.listCliSessions();
+      const resp = await this.conn.listCliSessions(scope);
       const sorted = [...(resp.sessions ?? [])].sort((a, b) => b.updatedAt - a.updatedAt);
       this.setState({ cliSessions: sorted, cliSessionsLoading: false });
     } catch (err) {
@@ -357,12 +357,54 @@ export class WebAgentStore {
     }
   }
 
-  async adoptCliSession(provider: CliProvider, cliSessionId: string): Promise<void> {
+  async adoptCliSession(
+    provider: CliProvider,
+    cliSessionId: string,
+    opts?: { workspace?: string; importHistory?: boolean }
+  ): Promise<void> {
     try {
-      const resp = await this.conn.adoptCliSession(provider, cliSessionId);
+      const resp = await this.conn.adoptCliSession(provider, cliSessionId, opts);
+      const now = Date.now();
+      const importedMsgs: Message[] = (resp.messages ?? []).map((m, i) => ({
+        id: `cli_imp_${i}_${now}`,
+        role: m.role,
+        content: m.content,
+        timestamp: now + i,
+      }));
+
+      if (resp.switchedProjectId && resp.switchedSessionId) {
+        this.toolCallMeta.clear();
+        this.conn.disconnect();
+        this.conn.resetSessionCursor();
+        this.persistSettings({
+          sessionId: resp.switchedSessionId,
+          projectId: resp.switchedProjectId,
+          model: resp.provider,
+        });
+        this.setState({
+          messages: importedMsgs,
+          phase: "idle",
+          sessionId: resp.switchedSessionId,
+          projectId: resp.switchedProjectId,
+          model: resp.provider,
+          activeCliSession: { provider: resp.provider, cliSessionId: resp.cliSessionId },
+          pendingApprovals: [],
+          changedFiles: {},
+          goal: null,
+          stopReason: null,
+          previewUrl: null,
+          actionError: null,
+        });
+        this.conn.connect();
+        return;
+      }
+
       this.setState({
         activeCliSession: { provider: resp.provider, cliSessionId: resp.cliSessionId },
         model: resp.provider,
+        ...(importedMsgs.length > 0 && this.state.messages.length === 0
+          ? { messages: importedMsgs }
+          : {}),
         actionError: null,
       });
       this.persistSettings({ model: resp.provider });

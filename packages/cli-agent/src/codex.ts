@@ -60,7 +60,7 @@ function codexPolicyParams(mode: CliSpawnContext["approvalMode"]): {
 
 export const codexAdapter = {
   id: "codex",
-  supportsResume: false,
+  supportsResume: true,
 
   buildSpawn(userMessage: string, ctx: CliSpawnContext): CliSpawnSpec {
     const message = ctx.customPrompt?.trim()
@@ -116,16 +116,29 @@ export const codexAdapter = {
       };
     }
 
+    const execArgs = ctx.resumeSessionId
+      ? [
+          "exec",
+          "resume",
+          "--json",
+          "--skip-git-repo-check",
+          "--dangerously-bypass-approvals-and-sandbox",
+          ctx.resumeSessionId,
+          message,
+        ]
+      : [
+          "exec",
+          "--json",
+          // workspace 可能不是 git 仓库/不在 codex 信任列表
+          "--skip-git-repo-check",
+          // 与 claude 路径 --dangerously-skip-permissions 同级信任(个人工具)
+          "--dangerously-bypass-approvals-and-sandbox",
+          message,
+        ];
+
     return {
       cmd: process.env.CODEX_CLI_PATH || "codex",
-      args: [
-        "exec", "--json",
-        // workspace 可能不是 git 仓库/不在 codex 信任列表
-        "--skip-git-repo-check",
-        // 与 claude 路径 --dangerously-skip-permissions 同级信任(个人工具)
-        "--dangerously-bypass-approvals-and-sandbox",
-        message,
-      ],
+      args: execArgs,
       env,
       cwd: ctx.workspace,
     };

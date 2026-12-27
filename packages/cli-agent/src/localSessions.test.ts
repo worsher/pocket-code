@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { discoverLocalCliSessions } from "./localSessions.js";
+import {
+  discoverLocalCliSessions,
+  readLocalCliSessionMessages,
+} from "./localSessions.js";
 
 const dirs: string[] = [];
 
@@ -23,7 +26,7 @@ describe("discoverLocalCliSessions", () => {
     mkdirSync(claudeDir, { recursive: true });
     writeFileSync(
       join(claudeDir, "cc-sess-1.jsonl"),
-      `${JSON.stringify({ type: "user", message: { role: "user", content: "Fix login bug" } })}\n`
+      `${JSON.stringify({ type: "user", cwd: workspace, message: { role: "user", content: "Fix login bug" } })}\n`
     );
 
     // Codex session fixture (one matching, one different cwd)
@@ -48,5 +51,149 @@ describe("discoverLocalCliSessions", () => {
     ]);
     expect(sessions.find((s) => s.sessionId === "cc-sess-1")?.title).toBe("Fix login bug");
     expect(sessions.find((s) => s.sessionId === "cx-match")?.title).toBe("Add unit tests");
+  });
+
+  it("discovers sessions across all workspaces and parses agy conversations list", async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "pc-cli-all-"));
+    dirs.push(fakeHome);
+
+    const claudeDir = join(fakeHome, ".claude", "projects", "-other-proj");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, "cc-other.jsonl"),
+      `${JSON.stringify({ type: "user", cwd: "/other/proj", message: { role: "user", content: "Refactor UI" } })}\n`
+    );
+
+    const codexDir = join(fakeHome, ".codex", "sessions", "2026", "12");
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(
+      join(codexDir, "rollout-other.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", payload: { id: "cx-any", cwd: "/repo/two" } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Ship v2" } }),
+      ].join("\n")
+    );
+
+    const geminiDir = join(fakeHome, ".gemini", "tmp", "hash1", "chats");
+    mkdirSync(geminiDir, { recursive: true });
+    writeFileSync(
+      join(geminiDir, "session-gem-1.json"),
+      JSON.stringify({
+        sessionId: "gem-1",
+        cwd: "/repo/three",
+        messages: [{ type: "user", content: "Check CSS" }],
+      })
+    );
+
+    const agyOutput = [
+      "Saved conversations: 2 (total 35.8 MB)",
+      "",
+      "ID                                    SIZE     MODIFIED          STATUS  TITLE",
+      "3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41  21.6 MB  2026-12-20 14:30  idle    API cleanup",
+      "9b2a4c11-e081-4f3d-a516-2e8c4b7d1a93  14.2 MB  2026-12-27 09:15  active  Fix cache miss",
+    ].join("\n");
+
+    const sessions = await discoverLocalCliSessions("/current/ws", {
+      homeDir: fakeHome,
+      includeAllWorkspaces: true,
+      execAgyList: async () => agyOutput,
+    });
+
+    expect(sessions.map((s) => `${s.provider}:${s.sessionId}`).sort()).toEqual([
+      "antigravity:3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41",
+      "antigravity:9b2a4c11-e081-4f3d-a516-2e8c4b7d1a93",
+      "claude-code:cc-other",
+      "codex:cx-any",
+      "gemini-cli:gem-1",
+    ]);
+    expect(sessions.find((s) => s.sessionId === "cc-other")?.workspace).toBe("/other/proj");
+    expect(sessions.find((s) => s.sessionId === "gem-1")?.workspace).toBe("/repo/three");
+    expect(
+      sessions.find((s) => s.sessionId === "9b2a4c11-e081-4f3d-a516-2e8c4b7d1a93")?.title
+    ).toBe("Fix cache miss");
+  });
+});
+
+describe("readLocalCliSessionMessages", () => {
+  it("reads Claude, Codex (with dedup), and Gemini transcripts while skipping Antigravity DB and path traversal", async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "pc-cli-read-"));
+    dirs.push(fakeHome);
+
+    // Claude
+    const claudeDir = join(fakeHome, ".claude", "projects", "-ws");
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(
+      join(claudeDir, "cc-1.jsonl"),
+      [
+        JSON.stringify({ type: "user", isMeta: true, message: { role: "user", content: "meta" } }),
+        JSON.stringify({ type: "user", message: { role: "user", content: "Hello Claude" } }),
+        JSON.stringify({
+          type: "assistant",
+          message: { role: "assistant", content: [{ type: "text", text: "Hi there!" }] },
+        }),
+      ].join("\n")
+    );
+
+    expect(
+      await readLocalCliSessionMessages("claude-code", "cc-1", { homeDir: fakeHome })
+    ).toEqual([
+      { role: "user", content: "Hello Claude" },
+      { role: "assistant", content: "Hi there!" },
+    ]);
+
+    // Codex with duplicate event_msg + response_item
+    const codexDir = join(fakeHome, ".codex", "sessions", "2026");
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(
+      join(codexDir, "rollout-cx-1.jsonl"),
+      [
+        JSON.stringify({ type: "session_meta", payload: { id: "cx-1", cwd: "/ws" } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Run tests" } }),
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Run tests" }] },
+        }),
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "All green" }] },
+        }),
+      ].join("\n")
+    );
+    expect(await readLocalCliSessionMessages("codex", "cx-1", { homeDir: fakeHome })).toEqual([
+      { role: "user", content: "Run tests" },
+      { role: "assistant", content: "All green" },
+    ]);
+
+    // Gemini
+    const geminiDir = join(fakeHome, ".gemini", "tmp", "h", "chats");
+    mkdirSync(geminiDir, { recursive: true });
+    writeFileSync(
+      join(geminiDir, "session-gem-1.json"),
+      JSON.stringify({
+        sessionId: "gem-1",
+        messages: [
+          { type: "user", content: "Explain ESM" },
+          { type: "gemini", content: "ECMAScript Modules..." },
+        ],
+      })
+    );
+    expect(
+      await readLocalCliSessionMessages("gemini-cli", "gem-1", { homeDir: fakeHome })
+    ).toEqual([
+      { role: "user", content: "Explain ESM" },
+      { role: "assistant", content: "ECMAScript Modules..." },
+    ]);
+
+    // Antigravity private DB never read
+    expect(
+      await readLocalCliSessionMessages("antigravity", "3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41", {
+        homeDir: fakeHome,
+      })
+    ).toEqual([]);
+
+    // Reject path traversal
+    expect(
+      await readLocalCliSessionMessages("claude-code", "../secret", { homeDir: fakeHome })
+    ).toEqual([]);
   });
 });

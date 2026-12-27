@@ -735,7 +735,7 @@ export class ServerConnection {
     );
   }
 
-  listCliSessions(): Promise<{
+  listCliSessions(scope?: "workspace" | "all"): Promise<{
     type: "cli-sessions-list";
     sessions: Array<{
       provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
@@ -748,7 +748,7 @@ export class ServerConnection {
   }> {
     const reqId = `cls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     return this.request(
-      { type: "list-cli-sessions", _reqId: reqId },
+      { type: "list-cli-sessions", ...(scope ? { scope } : {}), _reqId: reqId },
       reqId,
       10_000,
       "List CLI sessions"
@@ -757,18 +757,30 @@ export class ServerConnection {
 
   adoptCliSession(
     provider: "claude-code" | "codex" | "gemini-cli" | "antigravity",
-    cliSessionId: string
+    cliSessionId: string,
+    opts?: { workspace?: string; importHistory?: boolean }
   ): Promise<{
     type: "cli-session-adopted";
     provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
     cliSessionId: string;
+    messages?: Array<{ role: "user" | "assistant"; content: string }>;
+    workspace?: string;
+    switchedProjectId?: string;
+    switchedSessionId?: string;
     _reqId?: string;
   }> {
     const reqId = `cla_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     return this.request(
-      { type: "adopt-cli-session", provider, cliSessionId, _reqId: reqId },
+      {
+        type: "adopt-cli-session",
+        provider,
+        cliSessionId,
+        ...(opts?.workspace ? { workspace: opts.workspace } : {}),
+        ...(opts?.importHistory !== undefined ? { importHistory: opts.importHistory } : {}),
+        _reqId: reqId,
+      },
       reqId,
-      10_000,
+      15_000,
       "Adopt CLI session"
     );
   }

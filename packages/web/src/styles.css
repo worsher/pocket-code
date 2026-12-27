@@ -902,6 +902,26 @@ button, select, input, textarea { font: inherit; }
 .cli-time { font-size: 11px; color: var(--fg-dim); }
 .cli-title { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cli-workspace { font-size: 11px; font-family: var(--mono); color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cli-scope-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px 0;
+}
+.cli-scope-tabs button {
+  padding: 5px 12px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.cli-scope-tabs button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #071018;
+  font-weight: 600;
+}
 
 /* Mobile bottom nav (hidden on desktop) */
 .mobile-bottom-nav { display: none; }

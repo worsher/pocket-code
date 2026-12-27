@@ -24,7 +24,15 @@ export { antigravityAdapter } from "./antigravity.js";
 export { claudeCodeAdapter } from "./claudeCode.js";
 export { codexAdapter } from "./codex.js";
 export { geminiAdapter } from "./gemini.js";
-export { discoverLocalCliSessions, type LocalCliSessionInfo } from "./localSessions.js";
+export {
+  discoverLocalCliSessions,
+  readLocalCliSessionMessages,
+  parseAgyConversationsListOutput,
+  type LocalCliSessionInfo,
+  type ImportedCliMessage,
+  type DiscoverLocalCliSessionsOptions,
+  type ReadLocalCliSessionMessagesOptions,
+} from "./localSessions.js";
 
 /** 按 id 索引的可用适配器。 */
 export const cliAdapters: Record<string, CliAgentAdapter> = {
