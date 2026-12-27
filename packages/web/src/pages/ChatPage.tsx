@@ -373,7 +373,7 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
                 send();
               }
             }}
-            placeholder={state.connected ? "输入消息（Enter 发送，Shift+Enter 换行，/goal 启动多轮）" : "未连接"}
+            placeholder={state.connected ? "输入消息…（/goal 多轮任务）" : "未连接"}
           />
           {state.phase !== "idle" ? (
             <button type="button" className="btn-stop" onClick={() => store.abort()}>
