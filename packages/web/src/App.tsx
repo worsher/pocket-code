@@ -1,11 +1,18 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConnectPage from "./pages/ConnectPage";
 import ChatPage from "./pages/ChatPage";
 import FilesPage from "./pages/FilesPage";
 import DiffDrawer from "./components/DiffDrawer";
 import GeekPanel from "./components/GeekPanel";
 import PreviewPanel from "./components/PreviewPanel";
-import { createSettingsStore, type WebSettings } from "./webStorage";
+import {
+  canAutoConnect,
+  createSettingsStore,
+  mirrorSettingsToIdb,
+  requestPersistentStorage,
+  restoreSettingsFromIdb,
+  type WebSettings,
+} from "./webStorage";
 import { WebAgentStore } from "./webAgentStore";
 import { useWebAgent } from "./useWebAgent";
 import {
@@ -22,12 +29,67 @@ export default function App() {
   const [store, setStore] = useState<WebAgentStore | null>(null);
   const [offlineGeek, setOfflineGeek] = useState(false);
   const [tab, setTab] = useState<TabKey>("chat");
+  const autoTriedRef = useRef(false);
 
-  const saveSettings = (patch: Partial<WebSettings>): WebSettings => {
-    const next = settingsStore.save(patch);
-    setSettings(next);
-    return next;
-  };
+  const saveSettings = useCallback(
+    (patch: Partial<WebSettings>): WebSettings => {
+      const next = settingsStore.save(patch);
+      setSettings(next);
+      void mirrorSettingsToIdb(next);
+      if (patch.relayToken || patch.authToken) {
+        void requestPersistentStorage();
+      }
+      return next;
+    },
+    [settingsStore]
+  );
+
+  const openConnection = useCallback(
+    (target: WebSettings) => {
+      const saved = saveSettings({ ...target, autoConnect: true });
+      setOfflineGeek(false);
+      const st = new WebAgentStore(saved, (patch) => {
+        saveSettings(patch);
+      });
+      st.connect();
+      setStore(st);
+    },
+    [saveSettings]
+  );
+
+  useEffect(() => {
+    if (autoTriedRef.current) return;
+    autoTriedRef.current = true;
+    let cancelled = false;
+    const initial = settingsStore.load();
+
+    if (canAutoConnect(initial)) {
+      void requestPersistentStorage();
+      void mirrorSettingsToIdb(initial);
+      openConnection(initial);
+      return;
+    }
+
+    if (!initial.relayToken && !initial.authToken) {
+      void restoreSettingsFromIdb().then((recovered) => {
+        if (!recovered) return;
+        const hasRelayCreds = Boolean(
+          recovered.relayToken && recovered.relayMachineId && recovered.relayUrl
+        );
+        const hasLanCreds = Boolean(recovered.authToken && recovered.serverUrl);
+        if (!hasRelayCreds && !hasLanCreds) return;
+        const merged = saveSettings(recovered);
+        if (!cancelled && canAutoConnect(merged)) {
+          void requestPersistentStorage();
+          openConnection(merged);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openConnection, saveSettings, settingsStore]);
 
   if (offlineGeek && !store) {
     return (
@@ -58,15 +120,7 @@ export default function App() {
         settings={settings}
         onSave={saveSettings}
         onEnterOfflineGeek={() => setOfflineGeek(true)}
-        onConnect={(s: WebSettings) => {
-          setOfflineGeek(false);
-          setSettings(s);
-          const st = new WebAgentStore(s, (patch) => {
-            saveSettings(patch);
-          });
-          st.connect();
-          setStore(st);
-        }}
+        onConnect={(s: WebSettings) => openConnection(s)}
       />
     );
   }
@@ -80,6 +134,7 @@ export default function App() {
       onDisconnect={() => {
         store.disconnect();
         setStore(null);
+        saveSettings({ autoConnect: false });
       }}
     />
   );

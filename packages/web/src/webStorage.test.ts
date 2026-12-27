@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSettingsStore } from "./webStorage";
+import { canAutoConnect, createSettingsStore } from "./webStorage";
 
 function fakeStorage() {
   const map = new Map<string, string>();
@@ -40,5 +40,41 @@ describe("createSettingsStore", () => {
     expect(s2.serverUrl).toBe("ws://192.168.1.10:8787");
     expect(s2.authToken).toBe("tok_123");
     expect(s2.deviceId).toBe(s1.deviceId);
+  });
+});
+
+describe("canAutoConnect", () => {
+  it("allows auto-connect for relay mode only when url, machineId, token exist and not disabled", () => {
+    const base = createSettingsStore(fakeStorage()).load();
+    expect(canAutoConnect(base)).toBe(false);
+    const paired = {
+      ...base,
+      mode: "relay" as const,
+      relayUrl: "wss://aigc.zj.cn/relay",
+      relayMachineId: "m1",
+      relayToken: "tok_abc",
+    };
+    expect(canAutoConnect(paired)).toBe(true);
+    expect(canAutoConnect({ ...paired, autoConnect: false })).toBe(false);
+    expect(canAutoConnect({ ...paired, relayToken: "" })).toBe(false);
+  });
+
+  it("allows auto-connect for lan mode only when serverUrl and authToken exist", () => {
+    const base = createSettingsStore(fakeStorage()).load();
+    expect(
+      canAutoConnect({
+        ...base,
+        mode: "lan",
+        serverUrl: "ws://192.168.1.10:8787",
+      })
+    ).toBe(false);
+    expect(
+      canAutoConnect({
+        ...base,
+        mode: "lan",
+        serverUrl: "ws://192.168.1.10:8787",
+        authToken: "lan_tok",
+      })
+    ).toBe(true);
   });
 });

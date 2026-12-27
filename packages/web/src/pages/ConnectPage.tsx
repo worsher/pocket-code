@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { RelayClient } from "@pocket-code/client-core";
 import type { WebSettings } from "../webStorage";
 
@@ -17,6 +17,18 @@ export default function ConnectPage({ settings, onSave, onConnect, onEnterOfflin
   const [status, setStatus] = useState("");
   const [paired, setPaired] = useState(Boolean(settings.relayToken && settings.relayMachineId));
   const [pairing, setPairing] = useState(false);
+  const prevCredsRef = useRef(Boolean(settings.relayToken || settings.authToken));
+
+  useEffect(() => {
+    const hasCreds = Boolean(settings.relayToken || settings.authToken);
+    setPaired(Boolean(settings.relayToken && settings.relayMachineId));
+    if (!prevCredsRef.current && hasCreds) {
+      setMode(settings.mode);
+      if (settings.relayUrl) setRelayUrl(settings.relayUrl);
+      if (settings.serverUrl) setServerUrl(settings.serverUrl);
+    }
+    prevCredsRef.current = hasCreds;
+  }, [settings.mode, settings.relayToken, settings.relayMachineId, settings.authToken, settings.relayUrl, settings.serverUrl]);
 
   const baseUrl = import.meta.env.BASE_URL || "/";
   const suggestedRelayUrl = useMemo(() => {
