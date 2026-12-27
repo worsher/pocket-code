@@ -28,14 +28,17 @@ export {
   discoverLocalCliSessions,
   readLocalCliSessionMessages,
   readLocalCliSessionPage,
+  readLocalCliSessionUpdates,
   parseAgyConversationsListOutput,
   type LocalCliSessionInfo,
   type ImportedCliToolCall,
   type ImportedCliMessage,
   type CliHistoryPage,
+  type CliHistoryUpdate,
   type DiscoverLocalCliSessionsOptions,
   type ReadLocalCliSessionMessagesOptions,
   type ReadLocalCliSessionPageOptions,
+  type ReadLocalCliSessionUpdatesOptions,
 } from "./localSessions.js";
 
 /** 按 id 索引的可用适配器。 */

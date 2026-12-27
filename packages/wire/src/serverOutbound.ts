@@ -284,6 +284,8 @@ export const CliSessionAdoptedMsg = z.object({
   messages: z.array(ImportedCliMessage).optional(),
   hasMore: z.boolean().optional(),
   nextCursor: z.string().optional(),
+  tailCursor: z.string().optional(),
+  desktopActive: z.boolean().optional(),
   workspace: z.string().optional(),
   switchedProjectId: z.string().optional(),
   switchedSessionId: z.string().optional(),
@@ -297,6 +299,17 @@ export const CliHistoryPageMsg = z.object({
   messages: z.array(ImportedCliMessage),
   hasMore: z.boolean(),
   nextCursor: z.string().optional(),
+  _reqId: z.string().optional(),
+});
+
+export const CliUpdatesMsg = z.object({
+  type: z.literal("cli-updates"),
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
+  cliSessionId: z.string(),
+  messages: z.array(ImportedCliMessage),
+  tailCursor: z.string().optional(),
+  desktopActive: z.boolean(),
+  updatedAt: z.number().optional(),
   _reqId: z.string().optional(),
 });
 
@@ -332,6 +345,7 @@ export const ServerOutbound = z.union([
   CliSessionsListMsg,
   CliSessionAdoptedMsg,
   CliHistoryPageMsg,
+  CliUpdatesMsg,
   ServerErrorMsg,
   ResyncRequiredMsg,
 ]);

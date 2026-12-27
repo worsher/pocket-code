@@ -38,6 +38,15 @@ export interface CliHistoryPage {
   messages: ImportedCliMessage[];
   hasMore: boolean;
   nextCursor?: string;
+  tailCursor?: string;
+  updatedAt?: number;
+}
+
+export interface CliHistoryUpdate {
+  messages: ImportedCliMessage[];
+  tailCursor?: string;
+  desktopActive: boolean;
+  updatedAt?: number;
 }
 
 export interface DiscoverLocalCliSessionsOptions {
@@ -53,6 +62,14 @@ export interface ReadLocalCliSessionPageOptions {
   homeDir?: string;
   before?: string;
   limit?: number;
+}
+
+export interface ReadLocalCliSessionUpdatesOptions {
+  workspace?: string;
+  homeDir?: string;
+  after?: string;
+  syncCursorOnly?: boolean;
+  activeWindowMs?: number;
 }
 
 export interface ReadLocalCliSessionMessagesOptions {
@@ -72,6 +89,8 @@ const MAX_TOOL_ARG_CHARS = 300;
 const MAX_TOOL_ARG_KEYS = 6;
 const DEFAULT_PAGE_LIMIT = 30;
 const DEFAULT_MAX_MESSAGES = 40;
+const DEFAULT_ACTIVE_WINDOW_MS = 15_000;
+const MAX_TAIL_UPDATE_BYTES = 4 * 1024 * 1024; // cap single incremental read
 
 const AGY_LIST_ROW_RE =
   /^\s*([0-9a-f-]{8,64})\s+[\d.]+\s*[KMGT]?i?B\s+(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)\s+\S+\s+(.*)$/i;
@@ -641,10 +660,36 @@ async function readJsonlPageBackward(
   const nextOffset = hitScanCap ? cursorPos : oldestOffset;
   const hasMore = nextOffset > 0;
 
+  let tailCursor: string | undefined;
+  if (!opts.before) {
+    let tailOffset = info.size;
+    if (info.size > 0) {
+      const checkFh = await open(filePath, "r");
+      try {
+        const lastByte = Buffer.allocUnsafe(1);
+        const { bytesRead } = await checkFh.read(lastByte, 0, 1, info.size - 1);
+        if (bytesRead === 1 && lastByte[0] !== 0x0a) {
+          // Exclude unterminated trailing partial line so next poll picks it up once complete.
+          const scanLen = Math.min(info.size, CHUNK_BYTES);
+          const scanBuf = Buffer.allocUnsafe(scanLen);
+          const start = info.size - scanLen;
+          const r = await checkFh.read(scanBuf, 0, scanLen, start);
+          const nlIdx = scanBuf.subarray(0, r.bytesRead).lastIndexOf(0x0a);
+          tailOffset = nlIdx >= 0 ? start + nlIdx + 1 : start;
+        }
+      } finally {
+        await checkFh.close();
+      }
+    }
+    tailCursor = `b:${tailOffset}`;
+  }
+
   return {
     messages: collected.map((c) => c.msg),
     hasMore,
     ...(hasMore ? { nextCursor: `b:${nextOffset}` } : {}),
+    ...(tailCursor ? { tailCursor } : {}),
+    updatedAt: Math.round(info.mtimeMs),
   };
 }
 
@@ -875,10 +920,13 @@ async function readGeminiPage(
         const endIdx = parseIndexCursor(opts.before, all.length);
         const startIdx = Math.max(0, endIdx - opts.limit);
         const hasMore = startIdx > 0;
+        const info = await stat(fullPath);
         return {
           messages: all.slice(startIdx, endIdx),
           hasMore,
           ...(hasMore ? { nextCursor: `i:${startIdx}` } : {}),
+          ...(!opts.before ? { tailCursor: `i:${all.length}` } : {}),
+          updatedAt: Math.round(info.mtimeMs),
         };
       } catch {
         /* skip non-matching or malformed JSON */
@@ -886,6 +934,196 @@ async function readGeminiPage(
     }
   }
   return { messages: [], hasMore: false };
+}
+
+async function readJsonlUpdatesAfter(
+  filePath: string,
+  parseLine: (line: string) => ImportedCliMessage | null,
+  opts: { after?: string; syncCursorOnly?: boolean; activeWindowMs: number }
+): Promise<CliHistoryUpdate> {
+  const info = await stat(filePath);
+  const updatedAt = Math.round(info.mtimeMs);
+  const desktopActive = Date.now() - info.mtimeMs < opts.activeWindowMs;
+
+  if (opts.syncCursorOnly || !opts.after) {
+    return {
+      messages: [],
+      tailCursor: `b:${info.size}`,
+      desktopActive,
+      updatedAt,
+    };
+  }
+
+  const afterOffset = parseByteCursor(opts.after, info.size);
+  if (info.size <= afterOffset) {
+    return {
+      messages: [],
+      tailCursor: `b:${info.size}`,
+      desktopActive,
+      updatedAt,
+    };
+  }
+
+  const readStart = Math.max(afterOffset, info.size - MAX_TAIL_UPDATE_BYTES);
+  const readSize = info.size - readStart;
+  const fh = await open(filePath, "r");
+  let buf: Buffer;
+  try {
+    buf = Buffer.allocUnsafe(readSize);
+    const { bytesRead } = await fh.read(buf, 0, readSize, readStart);
+    buf = buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+
+  const lastNl = buf.lastIndexOf(0x0a);
+  if (lastNl < 0) {
+    // Wait until the trailing line finishes writing with '\n'.
+    return {
+      messages: [],
+      tailCursor: `b:${afterOffset}`,
+      desktopActive,
+      updatedAt,
+    };
+  }
+
+  const sliceStart = readStart > afterOffset ? buf.indexOf(0x0a) + 1 : 0;
+  const completeText =
+    sliceStart <= lastNl ? buf.subarray(sliceStart, lastNl).toString("utf-8") : "";
+  const messages: ImportedCliMessage[] = [];
+  let lastKey = "";
+  for (const rawLine of completeText.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const msg = parseLine(trimmed);
+    if (!msg) continue;
+    const key = messageDedupKey(msg);
+    if (key === lastKey) continue;
+    lastKey = key;
+    messages.push(msg);
+  }
+
+  return {
+    messages,
+    tailCursor: `b:${readStart + lastNl + 1}`,
+    desktopActive,
+    updatedAt,
+  };
+}
+
+async function readGeminiUpdatesAfter(
+  home: string,
+  sessionId: string,
+  opts: { after?: string; syncCursorOnly?: boolean; activeWindowMs: number }
+): Promise<CliHistoryUpdate> {
+  const tmpRoot = join(home, ".gemini", "tmp");
+  let projectDirs: string[];
+  try {
+    projectDirs = await readdir(tmpRoot);
+  } catch {
+    return { messages: [], desktopActive: false };
+  }
+  for (const proj of projectDirs.slice(0, MAX_FILES_PER_PROVIDER)) {
+    const chatsDir = join(tmpRoot, proj, "chats");
+    let chatFiles: string[];
+    try {
+      chatFiles = await readdir(chatsDir);
+    } catch {
+      continue;
+    }
+    for (const file of chatFiles.filter(
+      (f) => f.startsWith("session-") && (f.endsWith(".json") || f.endsWith(".jsonl"))
+    )) {
+      const fullPath = join(chatsDir, file);
+      const idFromName = file.replace(/^session-/, "").replace(/\.jsonl?$/, "");
+      try {
+        const raw = await readFile(fullPath, "utf-8");
+        const parsed = JSON.parse(raw) as {
+          sessionId?: string;
+          messages?: Array<{ type?: string; content?: unknown }>;
+        };
+        if (parsed.sessionId !== sessionId && idFromName !== sessionId) continue;
+        const info = await stat(fullPath);
+        const updatedAt = Math.round(info.mtimeMs);
+        const desktopActive = Date.now() - info.mtimeMs < opts.activeWindowMs;
+        const all: ImportedCliMessage[] = [];
+        for (const msg of parsed.messages ?? []) {
+          const role =
+            msg.type === "user"
+              ? "user"
+              : msg.type === "gemini" || msg.type === "assistant" || msg.type === "model"
+                ? "assistant"
+                : null;
+          if (!role) continue;
+          const content = clipText(extractTextFromContent(msg.content), MAX_MESSAGE_CHARS);
+          if (!content) continue;
+          const last = all.at(-1);
+          if (last && last.role === role && last.content === content) continue;
+          all.push({ role, content });
+        }
+        if (opts.syncCursorOnly || !opts.after) {
+          return { messages: [], tailCursor: `i:${all.length}`, desktopActive, updatedAt };
+        }
+        const afterIdx = parseIndexCursor(opts.after, all.length);
+        return {
+          messages: all.slice(afterIdx),
+          tailCursor: `i:${all.length}`,
+          desktopActive,
+          updatedAt,
+        };
+      } catch {
+        /* skip */
+      }
+    }
+  }
+  return { messages: [], desktopActive: false };
+}
+
+/**
+ * Read-only incremental tail poll of newly appended desktop CLI messages.
+ * Strictly never reads OAuth / auth / keyring files or private Antigravity DB files.
+ */
+export async function readLocalCliSessionUpdates(
+  provider: LocalCliSessionInfo["provider"],
+  sessionId: string,
+  opts?: ReadLocalCliSessionUpdatesOptions
+): Promise<CliHistoryUpdate> {
+  if (!isSafeSessionId(sessionId)) return { messages: [], desktopActive: false };
+  const home = opts?.homeDir ?? homedir();
+  const activeWindowMs = opts?.activeWindowMs ?? DEFAULT_ACTIVE_WINDOW_MS;
+
+  try {
+    switch (provider) {
+      case "claude-code": {
+        const filePath = await findClaudeSessionFile(home, sessionId, opts?.workspace);
+        if (!filePath) return { messages: [], desktopActive: false };
+        return await readJsonlUpdatesAfter(filePath, parseClaudeJsonlLine, {
+          after: opts?.after,
+          syncCursorOnly: opts?.syncCursorOnly,
+          activeWindowMs,
+        });
+      }
+      case "codex": {
+        const filePath = await findCodexSessionFile(home, sessionId);
+        if (!filePath) return { messages: [], desktopActive: false };
+        return await readJsonlUpdatesAfter(filePath, parseCodexJsonlLine, {
+          after: opts?.after,
+          syncCursorOnly: opts?.syncCursorOnly,
+          activeWindowMs,
+        });
+      }
+      case "gemini-cli":
+        return await readGeminiUpdatesAfter(home, sessionId, {
+          after: opts?.after,
+          syncCursorOnly: opts?.syncCursorOnly,
+          activeWindowMs,
+        });
+      case "antigravity":
+        return { messages: [], desktopActive: false };
+    }
+  } catch {
+    return { messages: [], desktopActive: false };
+  }
 }
 
 /**

@@ -7,6 +7,7 @@ import { ApprovalCoordinator, defaultApprovalMode } from "./approvalCoordinator.
 import {
   discoverLocalCliSessions,
   readLocalCliSessionPage,
+  readLocalCliSessionUpdates,
   type ImportedCliMessage,
 } from "./cli/index.js";
 import { getServerV2Root, getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
@@ -2067,6 +2068,8 @@ export function createMessageHandler(
                 messages: page.messages,
                 hasMore: page.hasMore,
                 ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                ...(page.tailCursor ? { tailCursor: page.tailCursor } : {}),
+                desktopActive: Boolean(page.updatedAt && Date.now() - page.updatedAt < 15_000),
                 workspace: requestedWorkspace,
                 switchedProjectId: targetProjectId,
                 switchedSessionId,
@@ -2098,6 +2101,8 @@ export function createMessageHandler(
               messages: page.messages,
               hasMore: page.hasMore,
               ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+              ...(page.tailCursor ? { tailCursor: page.tailCursor } : {}),
+              desktopActive: Boolean(page.updatedAt && Date.now() - page.updatedAt < 15_000),
               workspace: session.workspace,
               ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
@@ -2121,6 +2126,29 @@ export function createMessageHandler(
               messages: page.messages,
               hasMore: page.hasMore,
               ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
+            break;
+          }
+
+          case "poll-cli-updates": {
+            if (!session) {
+              send({ type: "error", error: "No session. Send init first." });
+              return;
+            }
+            const update = await readLocalCliSessionUpdates(msg.provider, msg.cliSessionId, {
+              workspace: msg.workspace?.trim() || session.workspace,
+              after: msg.after,
+              syncCursorOnly: msg.syncCursorOnly,
+            });
+            send({
+              type: "cli-updates",
+              provider: msg.provider,
+              cliSessionId: msg.cliSessionId,
+              messages: update.messages,
+              ...(update.tailCursor ? { tailCursor: update.tailCursor } : {}),
+              desktopActive: update.desktopActive,
+              ...(update.updatedAt !== undefined ? { updatedAt: update.updatedAt } : {}),
               ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
             break;

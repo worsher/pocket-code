@@ -84,6 +84,10 @@ export interface CliHistoryPagination {
   workspace?: string;
   hasMore: boolean;
   nextCursor?: string;
+  tailCursor?: string;
+  liveFollow: boolean;
+  desktopActive: boolean;
+  lastUpdatedAt?: number;
   loading: boolean;
 }
 
@@ -152,6 +156,9 @@ export class WebAgentStore {
   private state: AgentState;
   private listeners = new Set<() => void>();
   private toolCallMeta = new Map<string, { name: string; path?: string }>();
+  private liveTimer: ReturnType<typeof setTimeout> | null = null;
+  private liveInFlight = false;
+  private visibilityListener: (() => void) | null = null;
   readonly conn: ServerConnection;
 
   constructor(
@@ -233,9 +240,15 @@ export class WebAgentStore {
           ...(nextProjectId ? { projectId: nextProjectId } : {}),
         });
       },
-      onSessionReady: () => this.setState({ connected: true, authError: null }),
+      onSessionReady: () => {
+        this.setState({ connected: true, authError: null });
+        this.ensureLiveLoop();
+      },
       onConnected: () => this.setState({ connected: false, authError: null }),
-      onDisconnected: () => this.setState({ connected: false }),
+      onDisconnected: () => {
+        this.stopLiveLoop();
+        this.setState({ connected: false });
+      },
       onAuthError: (message) => this.setState({ authError: message }),
       onApprovalMode: (mode) => {
         this.setState({ approvalMode: mode });
@@ -263,6 +276,7 @@ export class WebAgentStore {
   }
 
   disconnect(): void {
+    this.stopLiveLoop();
     this.conn.disconnect();
   }
 
@@ -410,10 +424,14 @@ export class WebAgentStore {
         ...(resp.workspace ? { workspace: resp.workspace } : {}),
         hasMore: Boolean(resp.hasMore),
         ...(resp.nextCursor ? { nextCursor: resp.nextCursor } : {}),
+        ...(resp.tailCursor ? { tailCursor: resp.tailCursor } : {}),
+        liveFollow: resp.provider !== "antigravity" && Boolean(resp.tailCursor),
+        desktopActive: Boolean(resp.desktopActive),
         loading: false,
       };
 
       if (resp.switchedProjectId && resp.switchedSessionId) {
+        this.stopLiveLoop();
         this.toolCallMeta.clear();
         this.conn.disconnect();
         this.conn.resetSessionCursor();
@@ -451,6 +469,7 @@ export class WebAgentStore {
         actionError: null,
       });
       this.persistSettings({ model: resp.provider });
+      this.ensureLiveLoop();
     } catch (err) {
       this.setState({
         actionError: `接管 CLI 会话失败: ${err instanceof Error ? err.message : String(err)}`,
@@ -523,7 +542,112 @@ export class WebAgentStore {
     }
   }
 
+  setCliLiveFollow(enabled: boolean): void {
+    const h = this.state.cliHistory;
+    if (!h) return;
+    this.setState({ cliHistory: { ...h, liveFollow: enabled } });
+    if (enabled) {
+      this.ensureLiveLoop();
+      void this.pollCliUpdatesNow();
+    } else {
+      this.stopLiveLoop();
+    }
+  }
+
+  async pollCliUpdatesNow(syncCursorOnly = false): Promise<number> {
+    const h = this.state.cliHistory;
+    if (!h || !this.state.connected || h.provider === "antigravity" || this.liveInFlight) {
+      return 0;
+    }
+    this.liveInFlight = true;
+    try {
+      const resp = await this.conn.pollCliUpdates({
+        provider: h.provider,
+        cliSessionId: h.cliSessionId,
+        ...(h.workspace ? { workspace: h.workspace } : {}),
+        ...(h.tailCursor ? { after: h.tailCursor } : {}),
+        ...(syncCursorOnly ? { syncCursorOnly: true } : {}),
+      });
+      const current = this.state.cliHistory;
+      if (!current || current.cliSessionId !== h.cliSessionId) return 0;
+      const appended = syncCursorOnly
+        ? []
+        : toImportedUiMessages(resp.messages ?? [], `cli_live_${this.state.messages.length}`);
+      this.setState({
+        ...(appended.length > 0 ? { messages: [...this.state.messages, ...appended] } : {}),
+        cliHistory: {
+          ...current,
+          ...(resp.tailCursor ? { tailCursor: resp.tailCursor } : {}),
+          desktopActive: Boolean(resp.desktopActive),
+          ...(resp.updatedAt !== undefined ? { lastUpdatedAt: resp.updatedAt } : {}),
+        },
+      });
+      return appended.length;
+    } catch {
+      /* transient poll errors stay silent; next tick retries */
+      return 0;
+    } finally {
+      this.liveInFlight = false;
+    }
+  }
+
+  private ensureLiveLoop(): void {
+    const h = this.state.cliHistory;
+    if (!this.state.connected || !h || !h.liveFollow || h.provider === "antigravity") {
+      this.stopLiveLoop();
+      return;
+    }
+    if (
+      typeof document !== "undefined" &&
+      !this.visibilityListener &&
+      typeof document.addEventListener === "function"
+    ) {
+      this.visibilityListener = () => {
+        if (document.visibilityState === "visible" && this.state.cliHistory?.liveFollow) {
+          void this.pollCliUpdatesNow();
+        }
+      };
+      document.addEventListener("visibilitychange", this.visibilityListener);
+    }
+    if (this.liveTimer) return;
+    const schedule = () => {
+      const cur = this.state.cliHistory;
+      if (!this.state.connected || !cur || !cur.liveFollow || cur.provider === "antigravity") {
+        this.liveTimer = null;
+        return;
+      }
+      const delay = cur.desktopActive ? 1500 : 3000;
+      this.liveTimer = setTimeout(() => {
+        this.liveTimer = null;
+        const hidden =
+          typeof document !== "undefined" && document.visibilityState === "hidden";
+        if (!hidden && this.state.phase === "idle") {
+          void this.pollCliUpdatesNow().finally(() => schedule());
+        } else {
+          schedule();
+        }
+      }, delay);
+    };
+    schedule();
+  }
+
+  private stopLiveLoop(): void {
+    if (this.liveTimer) {
+      clearTimeout(this.liveTimer);
+      this.liveTimer = null;
+    }
+    if (
+      this.visibilityListener &&
+      typeof document !== "undefined" &&
+      typeof document.removeEventListener === "function"
+    ) {
+      document.removeEventListener("visibilitychange", this.visibilityListener);
+      this.visibilityListener = null;
+    }
+  }
+
   startNewSession(): void {
+    this.stopLiveLoop();
     this.toolCallMeta.clear();
     this.conn.disconnect();
     this.conn.resetSessionCursor();
@@ -577,6 +701,7 @@ export class WebAgentStore {
 
   switchSession(sessionId: string, projectId?: string): void {
     const nextProjectId = projectId || this.state.projectId;
+    this.stopLiveLoop();
     this.toolCallMeta.clear();
     this.conn.disconnect();
     this.conn.resetSessionCursor();
@@ -620,6 +745,7 @@ export class WebAgentStore {
   }
 
   switchProject(projectId: string): void {
+    this.stopLiveLoop();
     this.toolCallMeta.clear();
     this.conn.disconnect();
     this.conn.resetSessionCursor();
@@ -733,6 +859,9 @@ export class WebAgentStore {
       }
       if (this.state.notificationsEnabled) {
         notifyIfHidden("Pocket Code · 任务已完成", "远程会话已结束本轮执行", "pc-done");
+      }
+      if (this.state.cliHistory?.liveFollow) {
+        void this.pollCliUpdatesNow(true);
       }
     } else if (ev.type === "approval-request") {
       if (this.state.notificationsEnabled) {

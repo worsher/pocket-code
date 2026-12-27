@@ -547,7 +547,8 @@ export class ServerConnection {
         data.type === "approval-ack" ||
         data.type === "cli-sessions-list" ||
         data.type === "cli-session-adopted" ||
-        data.type === "cli-history-page": {
+        data.type === "cli-history-page" ||
+        data.type === "cli-updates": {
         if (data.type === "approval-policy-updated" && typeof data.mode === "string") {
           this.handlers.onApprovalMode?.(data.mode as ApprovalPolicyModeType);
         }
@@ -772,6 +773,8 @@ export class ServerConnection {
     }>;
     hasMore?: boolean;
     nextCursor?: string;
+    tailCursor?: string;
+    desktopActive?: boolean;
     workspace?: string;
     switchedProjectId?: string;
     switchedSessionId?: string;
@@ -827,6 +830,44 @@ export class ServerConnection {
       reqId,
       20_000,
       "Load CLI history"
+    );
+  }
+
+  pollCliUpdates(opts: {
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
+    cliSessionId: string;
+    workspace?: string;
+    after?: string;
+    syncCursorOnly?: boolean;
+  }): Promise<{
+    type: "cli-updates";
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
+    cliSessionId: string;
+    messages: Array<{
+      role: "user" | "assistant";
+      content: string;
+      thinking?: string;
+      toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+    }>;
+    tailCursor?: string;
+    desktopActive: boolean;
+    updatedAt?: number;
+    _reqId?: string;
+  }> {
+    const reqId = `clu_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      {
+        type: "poll-cli-updates",
+        provider: opts.provider,
+        cliSessionId: opts.cliSessionId,
+        ...(opts.workspace ? { workspace: opts.workspace } : {}),
+        ...(opts.after ? { after: opts.after } : {}),
+        ...(opts.syncCursorOnly !== undefined ? { syncCursorOnly: opts.syncCursorOnly } : {}),
+        _reqId: reqId,
+      },
+      reqId,
+      10_000,
+      "Poll CLI updates"
     );
   }
 

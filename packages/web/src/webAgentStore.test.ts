@@ -240,6 +240,8 @@ describe("WebAgentStore", () => {
       ],
       hasMore: true,
       nextCursor: "b:1024",
+      tailCursor: "b:4096",
+      desktopActive: true,
       switchedProjectId: "22222222-2222-4222-8222-222222222222",
       switchedSessionId: "s_switched",
       _reqId: adoptFrame._reqId,
@@ -257,12 +259,47 @@ describe("WebAgentStore", () => {
     ]);
     expect(store.getState().messages[1].thinking).toBe("checked files");
     expect(store.getState().messages[1].toolCalls?.[0].toolName).toBe("Read");
-    expect(store.getState().cliHistory).toMatchObject({ hasMore: true, nextCursor: "b:1024" });
+    expect(store.getState().cliHistory).toMatchObject({
+      hasMore: true,
+      nextCursor: "b:1024",
+      tailCursor: "b:4096",
+      liveFollow: true,
+      desktopActive: true,
+    });
 
     // Reconnect opened a new WebSocket for the switched project session.
     const ws2 = FakeWebSocket.instances.at(-1)!;
     ws2.open();
     ws2.receive({ type: "session", sessionId: "s_switched", projectId: "22222222-2222-4222-8222-222222222222" });
+    ws2.receive({ type: "session-ready", sessionId: "s_switched" });
+
+    // Poll live desktop updates and verify append + desktopActive toggle
+    const pollP = store.pollCliUpdatesNow();
+    const pollFrame = JSON.parse(ws2.sent.at(-1)!);
+    expect(pollFrame).toMatchObject({
+      type: "poll-cli-updates",
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+      after: "b:4096",
+    });
+    ws2.receive({
+      type: "cli-updates",
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+      messages: [{ role: "assistant", content: "live update from desktop" }],
+      tailCursor: "b:5120",
+      desktopActive: false,
+      _reqId: pollFrame._reqId,
+    });
+    expect(await pollP).toBe(1);
+    expect(store.getState().messages.at(-1)?.content).toBe("live update from desktop");
+    expect(store.getState().cliHistory).toMatchObject({
+      tailCursor: "b:5120",
+      desktopActive: false,
+    });
+
+    store.setCliLiveFollow(false);
+    expect(store.getState().cliHistory?.liveFollow).toBe(false);
 
     // Load older page and verify prepend
     const moreP = store.loadMoreCliHistory();
@@ -291,6 +328,7 @@ describe("WebAgentStore", () => {
       "assistant:earliest a",
       "user:old question",
       "assistant:old answer",
+      "assistant:live update from desktop",
     ]);
     expect(store.getState().cliHistory?.hasMore).toBe(false);
 

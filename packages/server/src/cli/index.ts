@@ -24,10 +24,12 @@ export {
   discoverLocalCliSessions,
   readLocalCliSessionMessages,
   readLocalCliSessionPage,
+  readLocalCliSessionUpdates,
   type LocalCliSessionInfo,
   type ImportedCliToolCall,
   type ImportedCliMessage,
   type CliHistoryPage,
+  type CliHistoryUpdate,
 } from "@pocket-code/cli-agent";
 export type { CliAgentAdapter, CliSpawnContext, CliSpawnSpec } from "@pocket-code/cli-agent";
 

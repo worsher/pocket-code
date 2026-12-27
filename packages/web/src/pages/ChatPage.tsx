@@ -50,6 +50,10 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [listening, setListening] = useState(false);
+  const [pendingConflictConfirm, setPendingConflictConfirm] = useState<{
+    content: string;
+    images?: ImageAttachment[];
+  } | null>(null);
 
   const messagesRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -99,17 +103,29 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
     };
   }, []);
 
-  function send() {
-    const content = input.trim();
-    if ((!content && images.length === 0) || !state.connected) return;
-    if (content.startsWith("/goal ") && images.length === 0) {
+  function dispatchSend(content: string, imgs?: ImageAttachment[]) {
+    if (content.startsWith("/goal ") && (!imgs || imgs.length === 0)) {
       store.createGoal(content.slice(6).trim());
     } else {
-      store.sendMessage(content, images.length > 0 ? images : undefined);
+      store.sendMessage(content, imgs && imgs.length > 0 ? imgs : undefined);
     }
     setInput("");
     setImages([]);
+    setPendingConflictConfirm(null);
     nearBottomRef.current = true;
+  }
+
+  function send() {
+    const content = input.trim();
+    if ((!content && images.length === 0) || !state.connected) return;
+    if (state.cliHistory?.desktopActive) {
+      setPendingConflictConfirm({
+        content,
+        ...(images.length > 0 ? { images } : {}),
+      });
+      return;
+    }
+    dispatchSend(content, images.length > 0 ? images : undefined);
   }
 
   function handleImageSelect(e: ChangeEvent<HTMLInputElement>) {
@@ -272,6 +288,52 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
         </div>
       )}
 
+      {state.cliHistory && state.cliHistory.provider !== "antigravity" && (
+        <div
+          className={`cli-live-bar${
+            state.cliHistory.desktopActive
+              ? " active"
+              : state.cliHistory.liveFollow
+                ? " watching"
+                : " paused"
+          }`}
+        >
+          <span className="cli-live-status">
+            <span
+              className={`cli-live-dot${
+                state.cliHistory.desktopActive
+                  ? " active"
+                  : state.cliHistory.liveFollow
+                    ? " on"
+                    : " off"
+              }`}
+            />
+            {state.cliHistory.desktopActive
+              ? "电脑端写入中（实时跟踪）"
+              : state.cliHistory.liveFollow
+                ? "实时跟踪电脑端 · 空闲"
+                : "已暂停实时跟踪"}
+          </span>
+          <div className="cli-live-actions">
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={!state.connected}
+              onClick={() => void store.pollCliUpdatesNow()}
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => store.setCliLiveFollow(!state.cliHistory?.liveFollow)}
+            >
+              {state.cliHistory.liveFollow ? "暂停" : "开启"}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="messages-wrap">
         <div className="messages" ref={messagesRef} onScroll={onScrollMessages}>
           {state.cliHistory?.hasMore && (
@@ -320,6 +382,29 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
       )}
 
       <div className="composer-wrap">
+        {pendingConflictConfirm && (
+          <div className="conflict-warn-bar">
+            <span>检测到电脑端正在写入此会话，并发发送可能导致代码冲突或对话分叉</span>
+            <div className="conflict-warn-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setPendingConflictConfirm(null)}
+              >
+                继续观战
+              </button>
+              <button
+                type="button"
+                className="btn-primary-sm"
+                onClick={() =>
+                  dispatchSend(pendingConflictConfirm.content, pendingConflictConfirm.images)
+                }
+              >
+                仍要发送
+              </button>
+            </div>
+          </div>
+        )}
         {images.length > 0 && (
           <div className="composer-images">
             {images.map((img, i) => (
