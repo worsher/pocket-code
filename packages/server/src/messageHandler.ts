@@ -81,6 +81,58 @@ import {
   migrateLegacyServerWorkspace,
 } from "./workspaceMigration.js";
 
+const VALID_CLI_PROVIDERS = new Set(["claude-code", "codex", "gemini-cli", "antigravity"]);
+
+type BoundCliProvider = "claude-code" | "codex" | "gemini-cli" | "antigravity";
+
+function pickBoundCliSession(target: {
+  modelKey?: string;
+  cliSessions?: Record<string, string>;
+}): { provider: BoundCliProvider; cliSessionId: string } | null {
+  const map = target.cliSessions;
+  if (!map) return null;
+  if (target.modelKey && VALID_CLI_PROVIDERS.has(target.modelKey) && map[target.modelKey]) {
+    return {
+      provider: target.modelKey as BoundCliProvider,
+      cliSessionId: map[target.modelKey],
+    };
+  }
+  for (const [k, v] of Object.entries(map)) {
+    if (VALID_CLI_PROVIDERS.has(k) && typeof v === "string" && v) {
+      return { provider: k as BoundCliProvider, cliSessionId: v };
+    }
+  }
+  return null;
+}
+
+function extractCoreTextMessages(messages: unknown[], limit = 40): ImportedCliMessage[] {
+  const out: ImportedCliMessage[] = [];
+  for (const raw of messages) {
+    if (!raw || typeof raw !== "object") continue;
+    const msg = raw as { role?: unknown; content?: unknown };
+    if (msg.role !== "user" && msg.role !== "assistant") continue;
+    let text = "";
+    if (typeof msg.content === "string") {
+      text = msg.content;
+    } else if (Array.isArray(msg.content)) {
+      text = msg.content
+        .filter(
+          (b): b is { type?: string; text: string } =>
+            Boolean(b) &&
+            typeof b === "object" &&
+            (b as { type?: string }).type === "text" &&
+            typeof (b as { text?: unknown }).text === "string"
+        )
+        .map((b) => b.text)
+        .join("\n");
+    }
+    const trimmed = text.trim();
+    if (!trimmed) continue;
+    out.push({ role: msg.role, content: trimmed });
+  }
+  return out.slice(-limit);
+}
+
 // Shared session store — the same Map is used for all handlers
 const sessions = new Map<string, AgentSession>();
 
@@ -512,6 +564,54 @@ export function createMessageHandler(
               if (msg.approvalMode) {
                 getApprovalCoordinator(session).setMode(msg.approvalMode);
               }
+              const boundCli = pickBoundCliSession(session);
+              let hydratedMessages: ImportedCliMessage[] = [];
+              let cliSessionPayload:
+                | {
+                    provider: BoundCliProvider;
+                    cliSessionId: string;
+                    workspace?: string;
+                    hasMore?: boolean;
+                    nextCursor?: string;
+                    tailCursor?: string;
+                    desktopActive?: boolean;
+                    updatedAt?: number;
+                  }
+                | undefined;
+              if (boundCli) {
+                try {
+                  const page = await readLocalCliSessionPage(
+                    boundCli.provider,
+                    boundCli.cliSessionId,
+                    { workspace: session.workspace, limit: 30 }
+                  );
+                  hydratedMessages =
+                    page.messages.length > 0
+                      ? page.messages
+                      : extractCoreTextMessages(session.messages);
+                  cliSessionPayload = {
+                    provider: boundCli.provider,
+                    cliSessionId: boundCli.cliSessionId,
+                    workspace: session.workspace,
+                    hasMore: page.hasMore,
+                    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+                    ...(page.tailCursor ? { tailCursor: page.tailCursor } : {}),
+                    desktopActive: Boolean(
+                      page.updatedAt && Date.now() - page.updatedAt < 15_000
+                    ),
+                    ...(page.updatedAt !== undefined ? { updatedAt: page.updatedAt } : {}),
+                  };
+                } catch {
+                  hydratedMessages = extractCoreTextMessages(session.messages);
+                  cliSessionPayload = {
+                    provider: boundCli.provider,
+                    cliSessionId: boundCli.cliSessionId,
+                    workspace: session.workspace,
+                  };
+                }
+              } else {
+                hydratedMessages = extractCoreTextMessages(session.messages);
+              }
               send({
                 type: "session",
                 ...(workspaceFlags.protocolV2 && msg.workspaceProtocolVersion === 2
@@ -529,6 +629,9 @@ export function createMessageHandler(
                 backlogPending: true,
                 turnCorrelationVersion: 1,
                 approvalMode: getApprovalCoordinator(session).getMode(),
+                modelKey: session.modelKey,
+                ...(hydratedMessages.length > 0 ? { messages: hydratedMessages } : {}),
+                ...(cliSessionPayload ? { cliSession: cliSessionPayload } : {}),
               } satisfies ServerOutboundType);
               let activeGoalSettledInBacklog = false;
               if (msg.lastSeq !== undefined) {
@@ -1642,9 +1745,42 @@ export function createMessageHandler(
             }
             const projectFilter: string | undefined = msg.projectId || undefined;
             const userSessions = listUserSessions(auth.userId, msg.limit || 50, projectFilter);
+            const enriched = await Promise.all(
+              userSessions.map(async (s) => {
+                const bound = pickBoundCliSession(s);
+                if (!bound) return s;
+                try {
+                  const wsPath =
+                    s.projectId && isUuid(s.projectId)
+                      ? getWorkspaceHandle({
+                          sessionId: s.sessionId,
+                          projectId: s.projectId,
+                          userId: auth!.userId,
+                        })?.worktreeRoot
+                      : getWorkspaceRoot({
+                          sessionId: s.sessionId,
+                          projectId: s.projectId || undefined,
+                          userId: auth!.userId,
+                        });
+                  const upd = await readLocalCliSessionUpdates(
+                    bound.provider,
+                    bound.cliSessionId,
+                    { workspace: wsPath, syncCursorOnly: true }
+                  );
+                  return {
+                    ...s,
+                    updatedAt: Math.max(s.updatedAt, upd.updatedAt ?? 0),
+                    desktopActive: upd.desktopActive,
+                  };
+                } catch {
+                  return s;
+                }
+              })
+            );
+            enriched.sort((a, b) => b.updatedAt - a.updatedAt);
             send({
               type: "sessions-list",
-              sessions: userSessions as unknown as Record<string, unknown>[],
+              sessions: enriched as unknown as Record<string, unknown>[],
               ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
             break;

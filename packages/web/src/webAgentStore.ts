@@ -227,17 +227,51 @@ export class WebAgentStore {
       onAuth: (token) => {
         this.persistSettings({ authToken: token });
       },
-      onSession: (sessionId, workspaceScope, workspaceCatalog) => {
+      onSession: (sessionId, workspaceScope, workspaceCatalog, hydration) => {
         const nextProjectId = workspaceScope?.projectId ?? this.state.projectId;
-        this.setState({
+        const patch: Partial<AgentState> = {
           sessionId,
           projectId: nextProjectId,
           ...(workspaceCatalog ? { workspaceCatalog } : {}),
           actionError: null,
-        });
+        };
+        if (
+          this.state.messages.length === 0 &&
+          hydration?.messages &&
+          hydration.messages.length > 0
+        ) {
+          patch.messages = toImportedUiMessages(hydration.messages, "sess_hyd");
+        }
+        let nextModel: string | undefined;
+        if (hydration?.cliSession) {
+          const cs = hydration.cliSession;
+          patch.activeCliSession = {
+            provider: cs.provider,
+            cliSessionId: cs.cliSessionId,
+          };
+          patch.model = cs.provider;
+          nextModel = cs.provider;
+          patch.cliHistory = {
+            provider: cs.provider,
+            cliSessionId: cs.cliSessionId,
+            ...(cs.workspace ? { workspace: cs.workspace } : {}),
+            hasMore: Boolean(cs.hasMore),
+            ...(cs.nextCursor ? { nextCursor: cs.nextCursor } : {}),
+            ...(cs.tailCursor ? { tailCursor: cs.tailCursor } : {}),
+            liveFollow: cs.provider !== "antigravity" && Boolean(cs.tailCursor),
+            desktopActive: Boolean(cs.desktopActive),
+            ...(cs.updatedAt !== undefined ? { lastUpdatedAt: cs.updatedAt } : {}),
+            loading: false,
+          };
+        } else if (hydration?.modelKey && !this.state.activeCliSession) {
+          patch.model = hydration.modelKey;
+          nextModel = hydration.modelKey;
+        }
+        this.setState(patch);
         this.persistSettings({
           sessionId,
           ...(nextProjectId ? { projectId: nextProjectId } : {}),
+          ...(nextModel ? { model: nextModel } : {}),
         });
       },
       onSessionReady: () => {
@@ -680,13 +714,18 @@ export class WebAgentStore {
       const resp = await this.conn.listSessions(projectId ?? this.state.projectId ?? undefined);
       const parsed: ServerSessionSummary[] = (resp.sessions ?? []).map((raw) => {
         const msgs = raw.messages;
+        const rawCount = Number(
+          raw.messageCount ??
+            raw.message_count ??
+            (Array.isArray(msgs) ? msgs.length : 0)
+        );
         return {
           sessionId: String(raw.sessionId ?? raw.session_id ?? ""),
           projectId: String(raw.projectId ?? raw.project_id ?? ""),
           title: String(raw.title ?? "未命名会话"),
           modelKey: String(raw.modelKey ?? raw.model_key ?? ""),
           updatedAt: Number(raw.updatedAt ?? raw.updated_at ?? 0),
-          messageCount: Array.isArray(msgs) ? msgs.length : 0,
+          messageCount: Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : 0,
         };
       }).filter((s) => Boolean(s.sessionId));
       parsed.sort((a, b) => b.updatedAt - a.updatedAt);

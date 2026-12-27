@@ -18,6 +18,29 @@ export const AuthMsg = z.object({
   userId: z.string(),
 });
 
+export const ImportedCliToolCall = z.object({
+  toolName: z.string(),
+  args: z.record(z.unknown()),
+});
+
+export const ImportedCliMessage = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  thinking: z.string().optional(),
+  toolCalls: z.array(ImportedCliToolCall).optional(),
+});
+
+export const SessionCliBinding = z.object({
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
+  cliSessionId: z.string(),
+  workspace: z.string().optional(),
+  hasMore: z.boolean().optional(),
+  nextCursor: z.string().optional(),
+  tailCursor: z.string().optional(),
+  desktopActive: z.boolean().optional(),
+  updatedAt: z.number().optional(),
+});
+
 export const SessionMsg = z.object({
   type: z.literal("session"),
   /** Present only when both sides negotiate Workspace Storage v2. */
@@ -36,6 +59,10 @@ export const SessionMsg = z.object({
   turnCorrelationVersion: z.literal(1).optional(),
   /** Active high-risk tool approval policy for this session. */
   approvalMode: ApprovalPolicyMode.optional(),
+  /** Hydrated state sent on init/reconnect so Web PWA restores history and live tracking. */
+  modelKey: z.string().optional(),
+  messages: z.array(ImportedCliMessage).optional(),
+  cliSession: SessionCliBinding.optional(),
 });
 
 /** Sent after reconnect backlog delivery so clients can safely start new turns. */
@@ -263,18 +290,6 @@ export const CliSessionsListMsg = z.object({
   type: z.literal("cli-sessions-list"),
   sessions: z.array(LocalCliSessionEntry),
   _reqId: z.string().optional(),
-});
-
-export const ImportedCliToolCall = z.object({
-  toolName: z.string(),
-  args: z.record(z.unknown()),
-});
-
-export const ImportedCliMessage = z.object({
-  role: z.enum(["user", "assistant"]),
-  content: z.string(),
-  thinking: z.string().optional(),
-  toolCalls: z.array(ImportedCliToolCall).optional(),
 });
 
 export const CliSessionAdoptedMsg = z.object({

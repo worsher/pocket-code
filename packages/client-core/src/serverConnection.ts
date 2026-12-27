@@ -123,13 +123,34 @@ export interface ConnectionConfig {
   persistEventCursor?: (epoch: string, lastSeq: number) => void;
 }
 
+export interface SessionHydration {
+  modelKey?: string;
+  messages?: Array<{
+    role: "user" | "assistant";
+    content: string;
+    thinking?: string;
+    toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+  }>;
+  cliSession?: {
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
+    cliSessionId: string;
+    workspace?: string;
+    hasMore?: boolean;
+    nextCursor?: string;
+    tailCursor?: string;
+    desktopActive?: boolean;
+    updatedAt?: number;
+  };
+}
+
 export interface ConnectionHandlers {
   onAgentEvent(ev: AgentEventType): void;
   onAuth(token: string, userId: string): void;
   onSession(
     sessionId: string,
     workspaceScope?: WorkspaceSessionScopeType,
-    workspaceCatalog?: WorkspaceProjectCatalogEntryType[]
+    workspaceCatalog?: WorkspaceProjectCatalogEntryType[],
+    hydration?: SessionHydration
   ): void;
   /** Init ack and any replay backlog have both been delivered. */
   onSessionReady?(sessionId: string): void;
@@ -508,7 +529,21 @@ export class ServerConnection {
         if (typeof data.approvalMode === "string") {
           this.handlers.onApprovalMode?.(data.approvalMode as ApprovalPolicyModeType);
         }
-        this.handlers.onSession(data.sessionId, workspaceScope, workspaceCatalog);
+        const hydration: SessionHydration | undefined =
+          typeof data.modelKey === "string" ||
+          Array.isArray(data.messages) ||
+          (data.cliSession && typeof data.cliSession === "object")
+            ? {
+                ...(typeof data.modelKey === "string" ? { modelKey: data.modelKey } : {}),
+                ...(Array.isArray(data.messages)
+                  ? { messages: data.messages as SessionHydration["messages"] }
+                  : {}),
+                ...(data.cliSession && typeof data.cliSession === "object"
+                  ? { cliSession: data.cliSession as SessionHydration["cliSession"] }
+                  : {}),
+              }
+            : undefined;
+        this.handlers.onSession(data.sessionId, workspaceScope, workspaceCatalog, hydration);
         if (this.sessionReady) this.handlers.onSessionReady?.(data.sessionId);
         return;
       }

@@ -400,4 +400,69 @@ describe("WebAgentStore", () => {
     expect(store.getState().projectId).toBe("44444444-4444-4444-8444-444444444444");
     expect(store.getState().sessionId).toBeNull();
   });
+
+  it("hydrates messages and live CLI tracking from session ack and reads numeric messageCount", async () => {
+    const store = new WebAgentStore(SETTINGS);
+    store.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.receive({
+      type: "session",
+      sessionId: "s_reopen",
+      projectId: "11111111-1111-4111-8111-111111111111",
+      modelKey: "claude-code",
+      messages: [
+        { role: "user", content: "reopened prompt" },
+        { role: "assistant", content: "reopened reply" },
+      ],
+      cliSession: {
+        provider: "claude-code",
+        cliSessionId: "cc_reopen_1",
+        workspace: "/repo",
+        hasMore: true,
+        nextCursor: "b:200",
+        tailCursor: "b:900",
+        desktopActive: true,
+        updatedAt: 999999,
+      },
+    });
+    expect(store.getState().messages.map((m) => `${m.role}:${m.content}`)).toEqual([
+      "user:reopened prompt",
+      "assistant:reopened reply",
+    ]);
+    expect(store.getState().activeCliSession).toEqual({
+      provider: "claude-code",
+      cliSessionId: "cc_reopen_1",
+    });
+    expect(store.getState().cliHistory).toMatchObject({
+      provider: "claude-code",
+      cliSessionId: "cc_reopen_1",
+      hasMore: true,
+      nextCursor: "b:200",
+      tailCursor: "b:900",
+      liveFollow: true,
+      desktopActive: true,
+      lastUpdatedAt: 999999,
+    });
+
+    const pList = store.loadSessions();
+    const listReq = JSON.parse(ws.sent.at(-1)!);
+    ws.receive({
+      type: "sessions-list",
+      _reqId: listReq._reqId,
+      sessions: [
+        {
+          sessionId: "s_reopen",
+          projectId: "11111111-1111-4111-8111-111111111111",
+          title: "reopened prompt",
+          modelKey: "claude-code",
+          updatedAt: 999999,
+          messageCount: 12,
+        },
+      ],
+    });
+    await pList;
+    expect(store.getState().sessions[0].messageCount).toBe(12);
+    store.disconnect();
+  });
 });

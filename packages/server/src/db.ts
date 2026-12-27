@@ -280,6 +280,7 @@ export interface SessionInfo {
   title: string;
   modelKey: string;
   messageCount: number;
+  cliSessions?: Record<string, string>;
   createdAt: number;
   updatedAt: number;
 }
@@ -612,13 +613,13 @@ export function listUserSessions(
   const sql =
     projectId !== undefined
       ? `SELECT session_id, user_id, project_id, title, model_key, messages,
-              created_at, updated_at
+              cli_sessions_json, created_at, updated_at
        FROM sessions
        WHERE user_id = ? AND project_id = ?
        ORDER BY updated_at DESC
        LIMIT ?`
       : `SELECT session_id, user_id, project_id, title, model_key, messages,
-              created_at, updated_at
+              cli_sessions_json, created_at, updated_at
        FROM sessions
        WHERE user_id = ?
        ORDER BY updated_at DESC
@@ -631,12 +632,24 @@ export function listUserSessions(
   while (stmt.step()) {
     const row = stmt.getAsObject();
     const msgs = JSON.parse(row.messages as string);
+    let cliSessions: Record<string, string> | undefined;
+    if (typeof row.cli_sessions_json === "string" && row.cli_sessions_json) {
+      try {
+        const parsed = JSON.parse(row.cli_sessions_json);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          cliSessions = parsed as Record<string, string>;
+        }
+      } catch {
+        cliSessions = undefined;
+      }
+    }
     results.push({
       sessionId: row.session_id as string,
       projectId: (row.project_id as string) || "",
       title: row.title as string,
       modelKey: row.model_key as string,
       messageCount: Array.isArray(msgs) ? msgs.length : 0,
+      ...(cliSessions ? { cliSessions } : {}),
       createdAt: row.created_at as number,
       updatedAt: row.updated_at as number,
     });
