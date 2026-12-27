@@ -17,6 +17,7 @@ import { saveSessionCliSessions } from "../db.js";
 
 export {
   cliAdapters,
+  antigravityAdapter,
   claudeCodeAdapter,
   codexAdapter,
   geminiAdapter,

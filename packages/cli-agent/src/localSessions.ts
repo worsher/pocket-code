@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { homedir } from "node:os";
 
 export interface LocalCliSessionInfo {
-  provider: "claude-code" | "codex" | "gemini-cli";
+  provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
   sessionId: string;
   title: string;
   updatedAt: number;

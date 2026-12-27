@@ -32,7 +32,8 @@ export type ModelProvider =
   | "iflow"
   | "cli-claude"
   | "cli-gemini"
-  | "cli-codex";
+  | "cli-codex"
+  | "cli-antigravity";
 
 interface ModelConfig {
   provider: ModelProvider;
@@ -70,6 +71,7 @@ const MODEL_MAP: Record<string, ModelConfig> = {
   "claude-code": { provider: "cli-claude", modelId: "claude-code" },
   "gemini-cli": { provider: "cli-gemini", modelId: "gemini-cli" },
   codex: { provider: "cli-codex", modelId: "codex" },
+  antigravity: { provider: "cli-antigravity", modelId: "antigravity" },
 };
 
 /** SiliconFlow uses OpenAI-compatible API */

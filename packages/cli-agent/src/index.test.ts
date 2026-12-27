@@ -7,8 +7,13 @@ import { cliAdapters, runCliAgent, killProcessTree, isCliEvent } from "./index.j
 const SRC = dirname(fileURLToPath(import.meta.url));
 
 describe("入口导出面 smoke", () => {
-  it("注册表含三适配器", () => {
-    expect(Object.keys(cliAdapters).sort()).toEqual(["claude-code", "codex", "gemini-cli"]);
+  it("注册表含四适配器", () => {
+    expect(Object.keys(cliAdapters).sort()).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "gemini-cli",
+    ]);
   });
   it("核心导出可用", () => {
     expect(typeof runCliAgent).toBe("function");

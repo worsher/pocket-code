@@ -738,7 +738,7 @@ export class ServerConnection {
   listCliSessions(): Promise<{
     type: "cli-sessions-list";
     sessions: Array<{
-      provider: "claude-code" | "codex" | "gemini-cli";
+      provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
       sessionId: string;
       title: string;
       updatedAt: number;
@@ -756,11 +756,11 @@ export class ServerConnection {
   }
 
   adoptCliSession(
-    provider: "claude-code" | "codex" | "gemini-cli",
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity",
     cliSessionId: string
   ): Promise<{
     type: "cli-session-adopted";
-    provider: "claude-code" | "codex" | "gemini-cli";
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
     cliSessionId: string;
     _reqId?: string;
   }> {

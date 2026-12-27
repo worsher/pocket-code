@@ -344,7 +344,7 @@ export const ListCliSessionsMessage = z.object({
 
 export const AdoptCliSessionMessage = z.object({
   type: z.literal("adopt-cli-session"),
-  provider: z.enum(["claude-code", "codex", "gemini-cli"]),
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
   cliSessionId: z.string().min(1).max(256),
   _reqId: optStr(128),
 });

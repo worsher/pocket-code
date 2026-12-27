@@ -1,6 +1,6 @@
 # @pocket-code/cli-agent
 
-把 coding-agent CLI(claude-code / codex / gemini-cli)作为子进程驱动,把它们的 NDJSON 输出归一化为统一的 `CliEvent` 流。零运行时依赖。
+把 coding-agent CLI(claude-code / codex / gemini-cli / antigravity)作为子进程驱动,把它们的 NDJSON 输出归一化为统一的 `CliEvent` 流。零运行时依赖。
 
 ## 用法
 
@@ -26,7 +26,8 @@ const { fullText, cliSessionId } = await runCliAgent(
 
 - **claude-code**:`--output-format stream-json`;`supportsResume: true`(捕获 init 消息的 session_id → 下轮 `--resume`)。spawn 前清除宿主 shell 的 `ANTHROPIC_*` 环境变量,防止残留配置劫持 CLI(真机案例:`ANTHROPIC_MODEL` 指向已下线模型 → 404)。
 - **codex / gemini-cli**:无原生续接(`supportsResume: false`),跨轮记忆由调用方注入(如把近几轮对话摘要拼进 userMessage)。
-- gemini 用 `createParser`(每次运行新建解析器,状态互不串扰)。
+- **antigravity (`agy acp`)**:官方 ACP stdio JSON-RPC 2.0 协议;`supportsResume: true`(捕获 `session/new` 返回的 `sessionId` → 下轮 `session/resume`,失败自动回退 `session/new`)。支持 `plan`/`safe`/`auto-edit`/`full-auto` 四档审批策略,不读取任何 OAuth/keyring 凭据文件。
+- gemini 与 antigravity 均用 `createParser`(每次运行新建解析器,状态互不串扰)。
 
 ## 测试
 

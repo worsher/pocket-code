@@ -44,5 +44,6 @@ Pocket Code executes commands and edits code on your personal development machin
 6. **Recovery Guard (`refs/pocket-code/pre-push`)**:
    - Every `sync-push` writes a zero-pollution backup commit of the desktop working tree to `refs/pocket-code/pre-push` before applying changes.
 7. **BYO-CLI Compliance**:
-   - Pocket Code never reads, extracts, or transmits vendor OAuth credential files (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`).
+   - Pocket Code never reads, extracts, or transmits vendor OAuth credential/keyring files (`~/.claude/.credentials.json`, `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`, or Antigravity credentials).
+   - Antigravity integration spawns the unmodified official `agy acp` stdio server strictly as a local single-user bridge; it never repurposes `agy` as a raw model proxy for external agent loops.
    - Use `CLAUDE_CLI_AUTH_MODE=api-key` when running Claude Code with explicit API keys.

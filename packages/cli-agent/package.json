@@ -1,7 +1,7 @@
 {
   "name": "@pocket-code/cli-agent",
   "version": "0.1.0",
-  "description": "Drive coding-agent CLIs (claude-code / codex / gemini-cli) as child processes and normalize their NDJSON output into a unified CliEvent stream",
+  "description": "Drive coding-agent CLIs (claude-code / codex / gemini-cli / antigravity) as child processes and normalize their NDJSON output into a unified CliEvent stream",
   "private": true,
   "license": "MIT",
   "repository": {
@@ -13,6 +13,7 @@
     "claude-code",
     "codex",
     "gemini-cli",
+    "antigravity",
     "cli-agent",
     "ndjson"
   ],

@@ -7,7 +7,7 @@ function makeFakeProc() {
   proc.pid = 4242;
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
-  proc.stdin = { end: vi.fn() };
+  proc.stdin = { write: vi.fn(), end: vi.fn() };
   proc.kill = vi.fn();
   proc.pushLine = (obj: unknown) => proc.stdout.emit("data", Buffer.from(JSON.stringify(obj) + "\n"));
   proc.finish = (code = 0) => proc.emit("close", code);
@@ -15,8 +15,13 @@ function makeFakeProc() {
 }
 
 describe("cliAdapters registry", () => {
-  it("contains all three adapters", () => {
-    expect(Object.keys(cliAdapters).sort()).toEqual(["claude-code", "codex", "gemini-cli"]);
+  it("contains all four adapters", () => {
+    expect(Object.keys(cliAdapters).sort()).toEqual([
+      "antigravity",
+      "claude-code",
+      "codex",
+      "gemini-cli",
+    ]);
   });
 });
 
@@ -51,6 +56,26 @@ describe("runCliSession", () => {
     proc.finish(0);
     await p;
     expect(session.messages).toEqual([{ role: "assistant", content: "hello from gemini" }]);
+    expect(events.map((e: any) => e.type)).toContain("text-delta");
+  });
+
+  it("runs the antigravity ACP adapter, streams text, and persists cliSessionId", async () => {
+    const session: any = { sessionId: "s_agy", workspace: "/ws", customPrompt: undefined, messages: [] };
+    const proc = makeFakeProc();
+    const events: any[] = [];
+    const p = runCliSession(cliAdapters["antigravity"], session, "hi", (e) => events.push(e), undefined, () => proc);
+    proc.pushLine({ jsonrpc: "2.0", id: 1, result: { protocolVersion: 1 } });
+    proc.pushLine({ jsonrpc: "2.0", id: 2, result: { sessionId: "agy_sess_1" } });
+    proc.pushLine({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "hello from agy" } } },
+    });
+    proc.pushLine({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
+    proc.finish(0);
+    await p;
+    expect(session.messages).toEqual([{ role: "assistant", content: "hello from agy" }]);
+    expect(session.cliSessions).toEqual({ antigravity: "agy_sess_1" });
     expect(events.map((e: any) => e.type)).toContain("text-delta");
   });
 });

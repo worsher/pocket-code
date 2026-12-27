@@ -21,7 +21,7 @@ import type {
 import { notifyIfHidden } from "./webNotifications";
 import type { WebSettings } from "./webStorage";
 
-export type CliProvider = "claude-code" | "codex" | "gemini-cli";
+export type CliProvider = "claude-code" | "codex" | "gemini-cli" | "antigravity";
 
 export interface ModelOption {
   id: string;
@@ -33,6 +33,7 @@ export const WEB_MODEL_OPTIONS: ModelOption[] = [
   { id: "claude-code", label: "Claude Code (CLI)", group: "cli" },
   { id: "codex", label: "Codex (CLI)", group: "cli" },
   { id: "gemini-cli", label: "Gemini CLI", group: "cli" },
+  { id: "antigravity", label: "Antigravity (CLI)", group: "cli" },
   { id: "claude-sonnet", label: "Claude Sonnet (API)", group: "api" },
   { id: "gpt-4o", label: "GPT-4o (API)", group: "api" },
   { id: "gemini-flash", label: "Gemini Flash (API)", group: "api" },

@@ -2,14 +2,14 @@
 
 > 个人自用 · 极客自托管 · 面向开源的远程 AI 编程工作台
 
-Pocket Code 让你通过手机或浏览器（**Web PWA 为主力客户端**）远程指挥**自己的开发机**：驱动本机已安装的官方 AI CLI（Claude Code / Codex / Gemini CLI）或自带 API Key 的轻量同构 `agent-core`，经自建 VPS Relay 安全穿透预览开发机上的 Web 应用，并通过双向 **Git 影子快照**（`refs/pocket-code/worktree` / `refs/pocket-code/pre-push`）实现零污染的代码同步与离线 Geek 应急备份。
+Pocket Code 让你通过手机或浏览器（**Web PWA 为主力客户端**）远程指挥**自己的开发机**：驱动本机已安装的官方 AI CLI（Claude Code / Codex / Gemini CLI / Antigravity `agy`）或自带 API Key 的轻量同构 `agent-core`，经自建 VPS Relay 安全穿透预览开发机上的 Web 应用，并通过双向 **Git 影子快照**（`refs/pocket-code/worktree` / `refs/pocket-code/pre-push`）实现零污染的代码同步与离线 Geek 应急备份。
 
 ## 核心特性
 
 - **开发机 Daemon + 自建 Relay + 内置托管 Web PWA（主力路径）**
   - 开发机通过出站 WebSocket 连接你的 VPS Relay，无需暴露公网 IP 或端口。
   - Relay 默认托管编译后的 Web PWA（移动端优先 + 桌面响应式、流式 Markdown / 语法高亮、多文件 Diff 审查、图片附件 / 语音输入、Manifest / Service Worker + 可选 VAPID Web Push）。
-  - **双向 CLI 托管**：驱动本机自装的 `claude-code`（双向 `stream-json` + `--permission-prompt-tool stdio`）、`codex`（`codex app-server`）、`gemini-cli`（`gemini --acp`），并支持只读扫描与一键接管电脑端已有 CLI 会话。
+  - **双向 CLI 托管**：驱动本机自装的 `claude-code`（双向 `stream-json` + `--permission-prompt-tool stdio`）、`codex`（`codex app-server`）、`gemini-cli`（`gemini --acp`）、`antigravity`（官方 `agy acp` stdio JSON-RPC 2.0，支持 `session/resume` 续接与四档审批），并支持只读扫描与一键接管电脑端已有 CLI 会话。
   - **BYOK API 回退**：通过 `@pocket-code/agent-core` + `@pocket-code/server` 接入 DeepSeek V4、SiliconFlow、Anthropic、OpenAI、Google、iFlow 等。
   - **反向 HTTP / WebSocket（HMR）预览隧道**：支持 `subdomain` 与 `path` 两种寻址模式，直接在浏览器 / 手机预览开发机 dev server。
 - **统一 4 档高危审批策略与可靠投递**

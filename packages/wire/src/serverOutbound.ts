@@ -252,7 +252,7 @@ export const ApprovalAckMsg = z.object({
 });
 
 export const LocalCliSessionEntry = z.object({
-  provider: z.enum(["claude-code", "codex", "gemini-cli"]),
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
   sessionId: z.string(),
   title: z.string(),
   updatedAt: z.number(),
@@ -267,7 +267,7 @@ export const CliSessionsListMsg = z.object({
 
 export const CliSessionAdoptedMsg = z.object({
   type: z.literal("cli-session-adopted"),
-  provider: z.enum(["claude-code", "codex", "gemini-cli"]),
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
   cliSessionId: z.string(),
   _reqId: z.string().optional(),
 });

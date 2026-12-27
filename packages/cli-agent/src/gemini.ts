@@ -12,6 +12,11 @@ import type {
   CliSpawnSpec,
 } from "./types.js";
 import { sanitizeCliEnv } from "./env.js";
+import {
+  extractAcpSessionId,
+  handleAcpPermissionRequest,
+  parseAcpSessionUpdate,
+} from "./acp.js";
 
 /** gemini stream-json 行结构(NDJSON) */
 interface GeminiStreamLine {
@@ -118,68 +123,29 @@ export const geminiAdapter = {
       const evt = JSON.parse(trimmed) as {
         type?: string;
         session_id?: string;
-        result?: { sessionId?: string };
       };
       if (evt.type === "init" && typeof evt.session_id === "string") {
         return evt.session_id;
       }
-      if (typeof evt.result?.sessionId === "string") {
-        return evt.result.sessionId;
-      }
     } catch {
       /* ignore non-JSON */
     }
-    return undefined;
+    return extractAcpSessionId(trimmed);
   },
 
   handleControlLine(line: string, controlCtx: CliControlContext): boolean {
     const trimmed = line.trim();
     if (!trimmed) return false;
-    let msg: any;
+    let msg: Record<string, unknown>;
     try {
-      msg = JSON.parse(trimmed);
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      msg = parsed as Record<string, unknown>;
     } catch {
       return false;
     }
-    if (!msg || typeof msg !== "object") return false;
 
-    if (msg.id !== undefined && msg.method === "session/request_permission") {
-      const params = (msg.params && typeof msg.params === "object"
-        ? msg.params
-        : {}) as Record<string, unknown>;
-      const toolCall = (params.toolCall && typeof params.toolCall === "object"
-        ? params.toolCall
-        : {}) as Record<string, unknown>;
-      const toolName = String(toolCall.title ?? toolCall.kind ?? toolCall.name ?? "external");
-      const args =
-        toolCall.rawInput && typeof toolCall.rawInput === "object"
-          ? (toolCall.rawInput as Record<string, unknown>)
-          : toolCall;
-      controlCtx.pauseIdleTimer();
-      const approvePromise = controlCtx.onApproval
-        ? controlCtx.onApproval({ requestId: String(msg.id), toolName, args })
-        : Promise.resolve({ allow: false, reason: "No approval handler configured" });
-      void approvePromise
-        .catch((err) => ({
-          allow: false,
-          reason: err instanceof Error ? err.message : String(err),
-        }))
-        .then((decision) => {
-          controlCtx.writeStdin(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: msg.id,
-              result: {
-                outcome: decision.allow
-                  ? { outcome: "selected", optionId: "allow_once" }
-                  : { outcome: "cancelled" },
-              },
-            })
-          );
-        })
-        .finally(() => {
-          controlCtx.resumeIdleTimer();
-        });
+    if (handleAcpPermissionRequest(msg, controlCtx)) {
       return true;
     }
 
@@ -205,47 +171,13 @@ export const geminiAdapter = {
       if (!evt || typeof evt !== "object") return [];
 
       // ACP session/update notifications
-      if (evt.method === "session/update" && evt.params) {
-        const update = (evt.params as { update?: Record<string, unknown> }).update;
-        if (!update || typeof update !== "object") return [];
-        const kind = update.sessionUpdate;
-        if (kind === "agent_message_chunk") {
-          const content = update.content as { text?: unknown } | undefined;
-          return typeof content?.text === "string" && content.text.length > 0
-            ? [{ type: "text-delta", text: content.text }]
-            : [];
-        }
-        if (kind === "agent_thought_chunk") {
-          const content = update.content as { text?: unknown } | undefined;
-          return typeof content?.text === "string" && content.text.length > 0
-            ? [{ type: "reasoning-delta", text: content.text }]
-            : [];
-        }
-        if (kind === "tool_call") {
-          const callId = String(update.toolCallId ?? `gm_${++synthCount}`);
-          return [
-            {
-              type: "tool-call",
-              callId,
-              name: String(update.title ?? update.kind ?? "tool"),
-              args:
-                update.rawInput && typeof update.rawInput === "object"
-                  ? (update.rawInput as Record<string, unknown>)
-                  : {},
-            },
-          ];
-        }
-        if (kind === "tool_call_update" && (update.status === "completed" || update.status === "failed")) {
-          return [
-            {
-              type: "tool-result",
-              callId: String(update.toolCallId ?? `gm_${synthCount}`),
-              result: update.rawOutput ?? update.content ?? {},
-              ...(update.status === "failed" ? { isError: true } : {}),
-            },
-          ];
-        }
-        return [];
+      const acpEvents = parseAcpSessionUpdate(
+        evt as unknown as Record<string, unknown>,
+        () => `gm_${++synthCount}`,
+        () => `gm_${synthCount}`
+      );
+      if (acpEvents !== null) {
+        return acpEvents;
       }
 
       switch (evt.type) {

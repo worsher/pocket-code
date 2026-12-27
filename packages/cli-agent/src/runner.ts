@@ -40,6 +40,9 @@ export async function runCliAgent(
   if (!parse) {
     throw new Error(`adapter ${adapter.id} must implement parseLine or createParser`);
   }
+  const handleControlLine =
+    adapter.createControlHandler?.(userMessage, ctx) ??
+    (adapter.handleControlLine ? adapter.handleControlLine.bind(adapter) : undefined);
 
   if (signal?.aborted) {
     onEvent({ type: "done" });
@@ -150,7 +153,7 @@ export async function runCliAgent(
         const sid = adapter.extractSessionId(line);
         if (sid) cliSessionId = sid;
       }
-      if (adapter.handleControlLine?.(line, controlCtx)) {
+      if (handleControlLine?.(line, controlCtx)) {
         return;
       }
       for (const ev of parse(line)) handle(ev);

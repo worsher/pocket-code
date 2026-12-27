@@ -68,7 +68,7 @@ export interface CliSpawnSpec {
 
 export interface CliAgentAdapter {
   /** 稳定标识。 */
-  readonly id: "claude-code" | "codex" | "gemini-cli";
+  readonly id: "claude-code" | "codex" | "gemini-cli" | "antigravity";
   /** 底层 CLI 是否支持续接上一次会话。 */
   readonly supportsResume: boolean;
   /** 据用户消息与上下文构造 spawn 规格。 */
@@ -91,4 +91,12 @@ export interface CliAgentAdapter {
    * consumed as a control message and should not be forwarded to parse().
    */
   handleControlLine?(line: string, ctx: CliControlContext): boolean;
+  /**
+   * Optional per-run bidirectional control-frame handler factory. When provided,
+   * runner calls this once per spawn so stateful ACP handshakes stay isolated.
+   */
+  createControlHandler?(
+    userMessage: string,
+    ctx: CliSpawnContext
+  ): (line: string, ctx: CliControlContext) => boolean;
 }

@@ -898,6 +898,7 @@ button, select, input, textarea { font: inherit; }
 .cli-badge.claude-code { color: #d2a8ff; }
 .cli-badge.codex { color: #7ee787; }
 .cli-badge.gemini-cli { color: #79c0ff; }
+.cli-badge.antigravity { color: #ffa657; }
 .cli-time { font-size: 11px; color: var(--fg-dim); }
 .cli-title { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cli-workspace { font-size: 11px; font-family: var(--mono); color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
