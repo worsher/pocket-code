@@ -22,9 +22,22 @@ export interface LocalCliSessionInfo {
   workspace: string;
 }
 
+export interface ImportedCliToolCall {
+  toolName: string;
+  args: Record<string, unknown>;
+}
+
 export interface ImportedCliMessage {
   role: "user" | "assistant";
   content: string;
+  thinking?: string;
+  toolCalls?: ImportedCliToolCall[];
+}
+
+export interface CliHistoryPage {
+  messages: ImportedCliMessage[];
+  hasMore: boolean;
+  nextCursor?: string;
 }
 
 export interface DiscoverLocalCliSessionsOptions {
@@ -35,6 +48,13 @@ export interface DiscoverLocalCliSessionsOptions {
   execAgyList?: () => Promise<string>;
 }
 
+export interface ReadLocalCliSessionPageOptions {
+  workspace?: string;
+  homeDir?: string;
+  before?: string;
+  limit?: number;
+}
+
 export interface ReadLocalCliSessionMessagesOptions {
   workspace?: string;
   homeDir?: string;
@@ -43,8 +63,14 @@ export interface ReadLocalCliSessionMessagesOptions {
 
 const MAX_FILES_PER_PROVIDER = 50;
 const HEAD_BYTES = 16 * 1024;
-const TAIL_BYTES = 512 * 1024;
+const CHUNK_BYTES = 1024 * 1024; // 1 MiB backward scan chunks
+const MAX_SCAN_BYTES = 24 * 1024 * 1024; // safety cap per page request
+const MAX_CARRY_BYTES = 8 * 1024 * 1024; // cap single huge JSONL line in memory
 const MAX_MESSAGE_CHARS = 8000;
+const MAX_THINKING_CHARS = 2000;
+const MAX_TOOL_ARG_CHARS = 300;
+const MAX_TOOL_ARG_KEYS = 6;
+const DEFAULT_PAGE_LIMIT = 30;
 const DEFAULT_MAX_MESSAGES = 40;
 
 const AGY_LIST_ROW_RE =
@@ -62,13 +88,6 @@ function isSafeSessionId(sessionId: string): boolean {
 function clipTitle(raw: string): string {
   const oneLine = raw.replace(/\s+/g, " ").trim();
   return oneLine.length > 80 ? `${oneLine.slice(0, 79)}…` : oneLine || "(untitled session)";
-}
-
-function clipMessageContent(raw: string): string {
-  const trimmed = raw.trim();
-  return trimmed.length > MAX_MESSAGE_CHARS
-    ? `${trimmed.slice(0, MAX_MESSAGE_CHARS)}…`
-    : trimmed;
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -101,24 +120,6 @@ function extractTextFromContent(content: unknown): string {
 async function readHeadText(filePath: string): Promise<string> {
   const content = await readFile(filePath, "utf-8");
   return content.length > HEAD_BYTES ? content.slice(0, HEAD_BYTES) : content;
-}
-
-async function readTailText(filePath: string, maxBytes: number = TAIL_BYTES): Promise<string> {
-  const info = await stat(filePath);
-  if (info.size <= maxBytes) {
-    return readFile(filePath, "utf-8");
-  }
-  const fh = await open(filePath, "r");
-  try {
-    const start = info.size - maxBytes;
-    const buffer = Buffer.allocUnsafe(maxBytes);
-    const { bytesRead } = await fh.read(buffer, 0, maxBytes, start);
-    const raw = buffer.subarray(0, bytesRead).toString("utf-8");
-    const firstNewline = raw.indexOf("\n");
-    return firstNewline >= 0 ? raw.slice(firstNewline + 1) : raw;
-  } finally {
-    await fh.close();
-  }
 }
 
 function extractClaudeMeta(head: string): { title: string; cwd?: string } {
@@ -461,14 +462,6 @@ export async function discoverLocalCliSessions(
     .slice(0, limit);
 }
 
-function pushDedupMessage(out: ImportedCliMessage[], role: "user" | "assistant", raw: string): void {
-  const content = clipMessageContent(raw);
-  if (!content) return;
-  const last = out.at(-1);
-  if (last && last.role === role && last.content === content) return;
-  out.push({ role, content });
-}
-
 async function findClaudeSessionFile(
   home: string,
   sessionId: string,
@@ -506,39 +499,292 @@ async function findClaudeSessionFile(
   return null;
 }
 
-async function readClaudeMessages(
-  home: string,
-  sessionId: string,
-  workspace?: string
-): Promise<ImportedCliMessage[]> {
-  const filePath = await findClaudeSessionFile(home, sessionId, workspace);
-  if (!filePath) return [];
-  const text = await readTailText(filePath);
-  const out: ImportedCliMessage[] = [];
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed) as {
-        type?: string;
-        isMeta?: boolean;
-        message?: { role?: string; content?: unknown };
-      };
-      if (obj.isMeta) continue;
-      const role =
-        obj.type === "user" || obj.message?.role === "user"
-          ? "user"
-          : obj.type === "assistant" || obj.message?.role === "assistant"
-            ? "assistant"
-            : null;
-      if (!role) continue;
-      const content = extractTextFromContent(obj.message?.content);
-      pushDedupMessage(out, role, content);
-    } catch {
-      /* skip partial line */
+function clipText(raw: string, maxChars: number): string {
+  const trimmed = raw.trim();
+  return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}…` : trimmed;
+}
+
+function compactToolArgs(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, unknown> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, MAX_TOOL_ARG_KEYS);
+  for (const [k, v] of entries) {
+    if (typeof v === "string") {
+      out[k] = v.length > MAX_TOOL_ARG_CHARS ? `${v.slice(0, MAX_TOOL_ARG_CHARS)}…` : v;
+    } else if (typeof v === "number" || typeof v === "boolean" || v === null) {
+      out[k] = v;
+    } else {
+      try {
+        const s = JSON.stringify(v);
+        out[k] = s.length > MAX_TOOL_ARG_CHARS ? `${s.slice(0, MAX_TOOL_ARG_CHARS)}…` : v;
+      } catch {
+        out[k] = "[unserializable]";
+      }
     }
   }
   return out;
+}
+
+function messageDedupKey(msg: ImportedCliMessage): string {
+  const tools = msg.toolCalls?.map((t) => t.toolName).join(",") ?? "";
+  return `${msg.role}\0${msg.content}\0${tools}`;
+}
+
+function parseByteCursor(before: string | undefined, fileSize: number): number {
+  if (!before || !before.startsWith("b:")) return fileSize;
+  const n = Number.parseInt(before.slice(2), 10);
+  if (!Number.isFinite(n) || n < 0) return fileSize;
+  return Math.min(n, fileSize);
+}
+
+function parseIndexCursor(before: string | undefined, length: number): number {
+  if (!before || !before.startsWith("i:")) return length;
+  const n = Number.parseInt(before.slice(2), 10);
+  if (!Number.isFinite(n) || n < 0) return length;
+  return Math.min(n, length);
+}
+
+async function readJsonlPageBackward(
+  filePath: string,
+  parseLine: (line: string) => ImportedCliMessage | null,
+  opts: { before?: string; limit: number }
+): Promise<CliHistoryPage> {
+  const info = await stat(filePath);
+  const endOffset = parseByteCursor(opts.before, info.size);
+  if (endOffset <= 0) {
+    return { messages: [], hasMore: false };
+  }
+
+  const fh = await open(filePath, "r");
+  const collected: Array<{ msg: ImportedCliMessage; lineStartOffset: number }> = [];
+  let cursorPos = endOffset;
+  let totalScanned = 0;
+  let carry = Buffer.alloc(0);
+  let lastKey = "";
+
+  try {
+    while (cursorPos > 0 && collected.length < opts.limit && totalScanned < MAX_SCAN_BYTES) {
+      const readSize = Math.min(CHUNK_BYTES, cursorPos);
+      const readStart = cursorPos - readSize;
+      const chunk = Buffer.allocUnsafe(readSize);
+      const { bytesRead } = await fh.read(chunk, 0, readSize, readStart);
+      if (bytesRead <= 0) break;
+
+      totalScanned += bytesRead;
+      cursorPos = readStart;
+
+      const slice = bytesRead < readSize ? chunk.subarray(0, bytesRead) : chunk;
+      const combined = carry.length > 0 ? Buffer.concat([slice, carry]) : slice;
+      const lines: Array<{ buf: Buffer; startOffset: number }> = [];
+
+      let segEnd = combined.length;
+      while (segEnd > 0) {
+        const nlIdx = combined.lastIndexOf(0x0a, segEnd - 1);
+        const segStart = nlIdx + 1;
+        if (segEnd > segStart) {
+          lines.push({
+            buf: combined.subarray(segStart, segEnd),
+            startOffset: readStart + segStart,
+          });
+        }
+        if (nlIdx < 0) break;
+        segEnd = nlIdx;
+      }
+
+      // If we haven't reached byte 0, the very oldest segment (last element in `lines`)
+      // may be a partial line split across chunk boundaries — keep it in `carry`.
+      if (cursorPos > 0 && lines.length > 0) {
+        const partial = lines.pop()!;
+        carry =
+          partial.buf.length > MAX_CARRY_BYTES
+            ? Buffer.alloc(0) // drop oversized single line (e.g. huge base64 dump)
+            : Buffer.from(partial.buf);
+      } else {
+        carry = Buffer.alloc(0);
+      }
+
+      // `lines` is ordered newest -> oldest.
+      for (const item of lines) {
+        const text = item.buf.toString("utf-8").trim();
+        if (!text) continue;
+        const msg = parseLine(text);
+        if (!msg) continue;
+        const key = messageDedupKey(msg);
+        if (key === lastKey) continue;
+        lastKey = key;
+        collected.push({ msg, lineStartOffset: item.startOffset });
+        if (collected.length >= opts.limit) break;
+      }
+    }
+  } finally {
+    await fh.close();
+  }
+
+  // Handle any final remaining line at byte 0 if loop stopped without reaching it via chunk loop.
+  if (cursorPos === 0 && carry.length > 0 && collected.length < opts.limit) {
+    const text = carry.toString("utf-8").trim();
+    if (text) {
+      const msg = parseLine(text);
+      if (msg) {
+        const key = messageDedupKey(msg);
+        if (key !== lastKey) {
+          collected.push({ msg, lineStartOffset: 0 });
+        }
+      }
+    }
+  }
+
+  collected.reverse();
+  const oldestOffset =
+    collected.length > 0 ? collected[0].lineStartOffset : cursorPos;
+  const hitScanCap = collected.length < opts.limit && cursorPos > 0;
+  const nextOffset = hitScanCap ? cursorPos : oldestOffset;
+  const hasMore = nextOffset > 0;
+
+  return {
+    messages: collected.map((c) => c.msg),
+    hasMore,
+    ...(hasMore ? { nextCursor: `b:${nextOffset}` } : {}),
+  };
+}
+
+function parseClaudeJsonlLine(line: string): ImportedCliMessage | null {
+  try {
+    const obj = JSON.parse(line) as {
+      type?: string;
+      isMeta?: boolean;
+      message?: { role?: string; content?: unknown };
+    };
+    if (obj.isMeta) return null;
+    const role =
+      obj.type === "user" || obj.message?.role === "user"
+        ? "user"
+        : obj.type === "assistant" || obj.message?.role === "assistant"
+          ? "assistant"
+          : null;
+    if (!role) return null;
+
+    const rawContent = obj.message?.content;
+    if (typeof rawContent === "string") {
+      const text = clipText(rawContent, MAX_MESSAGE_CHARS);
+      return text ? { role, content: text } : null;
+    }
+    if (!Array.isArray(rawContent)) return null;
+
+    const textParts: string[] = [];
+    const thinkingParts: string[] = [];
+    const toolCalls: ImportedCliToolCall[] = [];
+
+    for (const item of rawContent) {
+      if (typeof item === "string") {
+        textParts.push(item);
+        continue;
+      }
+      if (!item || typeof item !== "object") continue;
+      const block = item as {
+        type?: unknown;
+        text?: unknown;
+        thinking?: unknown;
+        name?: unknown;
+        input?: unknown;
+      };
+      if (block.type === "text" && typeof block.text === "string") {
+        textParts.push(block.text);
+      } else if (role === "assistant" && block.type === "thinking" && typeof block.thinking === "string") {
+        thinkingParts.push(block.thinking);
+      } else if (role === "assistant" && block.type === "tool_use" && typeof block.name === "string") {
+        toolCalls.push({ toolName: block.name, args: compactToolArgs(block.input) });
+      }
+    }
+
+    const content = clipText(textParts.join("\n"), MAX_MESSAGE_CHARS);
+    const thinking =
+      thinkingParts.length > 0 ? clipText(thinkingParts.join("\n"), MAX_THINKING_CHARS) : undefined;
+
+    if (role === "user") {
+      return content ? { role, content } : null;
+    }
+    if (!content && !thinking && toolCalls.length === 0) return null;
+    return {
+      role,
+      content,
+      ...(thinking ? { thinking } : {}),
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseCodexJsonlLine(line: string): ImportedCliMessage | null {
+  try {
+    const obj = JSON.parse(line) as {
+      type?: string;
+      payload?: { type?: string; role?: string; message?: unknown; content?: unknown };
+      item?: { type?: string; text?: unknown; command?: unknown };
+    };
+    if (obj.type === "user_message" && typeof obj.payload?.message === "string") {
+      const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
+      return content ? { role: "user", content } : null;
+    }
+    if (obj.type === "agent_message" && typeof obj.payload?.message === "string") {
+      const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
+      return content ? { role: "assistant", content } : null;
+    }
+    if (obj.type === "event_msg" && obj.payload) {
+      if (obj.payload.type === "user_message" && typeof obj.payload.message === "string") {
+        const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
+        return content ? { role: "user", content } : null;
+      }
+      if (obj.payload.type === "agent_message" && typeof obj.payload.message === "string") {
+        const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
+        return content ? { role: "assistant", content } : null;
+      }
+    }
+    if (
+      obj.type === "response_item" &&
+      obj.payload?.type === "message" &&
+      (obj.payload.role === "user" || obj.payload.role === "assistant")
+    ) {
+      const content = clipText(extractTextFromContent(obj.payload.content), MAX_MESSAGE_CHARS);
+      return content ? { role: obj.payload.role, content } : null;
+    }
+    if (obj.type === "item.completed" && obj.item) {
+      if (obj.item.type === "agent_message" && typeof obj.item.text === "string") {
+        const content = clipText(obj.item.text, MAX_MESSAGE_CHARS);
+        return content ? { role: "assistant", content } : null;
+      }
+      if (obj.item.type === "reasoning" && typeof obj.item.text === "string") {
+        const thinking = clipText(obj.item.text, MAX_THINKING_CHARS);
+        return thinking ? { role: "assistant", content: "", thinking } : null;
+      }
+      if (obj.item.type === "command_execution" && typeof obj.item.command === "string") {
+        return {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            { toolName: "runCommand", args: compactToolArgs({ command: obj.item.command }) },
+          ],
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function readClaudePage(
+  home: string,
+  sessionId: string,
+  opts: { workspace?: string; before?: string; limit: number }
+): Promise<CliHistoryPage> {
+  const filePath = await findClaudeSessionFile(home, sessionId, opts.workspace);
+  if (!filePath) return { messages: [], hasMore: false };
+  return readJsonlPageBackward(filePath, parseClaudeJsonlLine, {
+    before: opts.before,
+    limit: opts.limit,
+  });
 }
 
 async function findCodexSessionFile(home: string, sessionId: string): Promise<string | null> {
@@ -565,67 +811,30 @@ async function findCodexSessionFile(home: string, sessionId: string): Promise<st
   return null;
 }
 
-async function readCodexMessages(home: string, sessionId: string): Promise<ImportedCliMessage[]> {
+async function readCodexPage(
+  home: string,
+  sessionId: string,
+  opts: { before?: string; limit: number }
+): Promise<CliHistoryPage> {
   const filePath = await findCodexSessionFile(home, sessionId);
-  if (!filePath) return [];
-  const text = await readTailText(filePath);
-  const out: ImportedCliMessage[] = [];
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed) as {
-        type?: string;
-        payload?: { type?: string; role?: string; message?: unknown; content?: unknown };
-        item?: { type?: string; text?: unknown };
-      };
-      if (obj.type === "user_message" && typeof obj.payload?.message === "string") {
-        pushDedupMessage(out, "user", obj.payload.message);
-        continue;
-      }
-      if (obj.type === "agent_message" && typeof obj.payload?.message === "string") {
-        pushDedupMessage(out, "assistant", obj.payload.message);
-        continue;
-      }
-      if (obj.type === "event_msg" && obj.payload) {
-        if (obj.payload.type === "user_message" && typeof obj.payload.message === "string") {
-          pushDedupMessage(out, "user", obj.payload.message);
-          continue;
-        }
-        if (obj.payload.type === "agent_message" && typeof obj.payload.message === "string") {
-          pushDedupMessage(out, "assistant", obj.payload.message);
-          continue;
-        }
-      }
-      if (
-        obj.type === "response_item" &&
-        obj.payload?.type === "message" &&
-        (obj.payload.role === "user" || obj.payload.role === "assistant")
-      ) {
-        pushDedupMessage(out, obj.payload.role, extractTextFromContent(obj.payload.content));
-        continue;
-      }
-      if (
-        obj.type === "item.completed" &&
-        obj.item?.type === "agent_message" &&
-        typeof obj.item.text === "string"
-      ) {
-        pushDedupMessage(out, "assistant", obj.item.text);
-      }
-    } catch {
-      /* skip partial line */
-    }
-  }
-  return out;
+  if (!filePath) return { messages: [], hasMore: false };
+  return readJsonlPageBackward(filePath, parseCodexJsonlLine, {
+    before: opts.before,
+    limit: opts.limit,
+  });
 }
 
-async function readGeminiMessages(home: string, sessionId: string): Promise<ImportedCliMessage[]> {
+async function readGeminiPage(
+  home: string,
+  sessionId: string,
+  opts: { before?: string; limit: number }
+): Promise<CliHistoryPage> {
   const tmpRoot = join(home, ".gemini", "tmp");
   let projectDirs: string[];
   try {
     projectDirs = await readdir(tmpRoot);
   } catch {
-    return [];
+    return { messages: [], hasMore: false };
   }
 
   for (const proj of projectDirs.slice(0, MAX_FILES_PER_PROVIDER)) {
@@ -642,13 +851,13 @@ async function readGeminiMessages(home: string, sessionId: string): Promise<Impo
       const fullPath = join(chatsDir, file);
       const idFromName = file.replace(/^session-/, "").replace(/\.jsonl?$/, "");
       try {
-        const raw = await readTailText(fullPath);
+        const raw = await readFile(fullPath, "utf-8");
         const parsed = JSON.parse(raw) as {
           sessionId?: string;
           messages?: Array<{ type?: string; content?: unknown }>;
         };
         if (parsed.sessionId !== sessionId && idFromName !== sessionId) continue;
-        const out: ImportedCliMessage[] = [];
+        const all: ImportedCliMessage[] = [];
         for (const msg of parsed.messages ?? []) {
           const role =
             msg.type === "user"
@@ -657,15 +866,61 @@ async function readGeminiMessages(home: string, sessionId: string): Promise<Impo
                 ? "assistant"
                 : null;
           if (!role) continue;
-          pushDedupMessage(out, role, extractTextFromContent(msg.content));
+          const content = clipText(extractTextFromContent(msg.content), MAX_MESSAGE_CHARS);
+          if (!content) continue;
+          const last = all.at(-1);
+          if (last && last.role === role && last.content === content) continue;
+          all.push({ role, content });
         }
-        return out;
+        const endIdx = parseIndexCursor(opts.before, all.length);
+        const startIdx = Math.max(0, endIdx - opts.limit);
+        const hasMore = startIdx > 0;
+        return {
+          messages: all.slice(startIdx, endIdx),
+          hasMore,
+          ...(hasMore ? { nextCursor: `i:${startIdx}` } : {}),
+        };
       } catch {
         /* skip non-matching or malformed JSON */
       }
     }
   }
-  return [];
+  return { messages: [], hasMore: false };
+}
+
+/**
+ * Backward-chunked paginated read of local CLI session transcripts.
+ * Handles 150+ MB JSONL files without loading them into memory.
+ * Strictly never reads OAuth / auth / keyring files or private Antigravity DB files.
+ */
+export async function readLocalCliSessionPage(
+  provider: LocalCliSessionInfo["provider"],
+  sessionId: string,
+  opts?: ReadLocalCliSessionPageOptions
+): Promise<CliHistoryPage> {
+  if (!isSafeSessionId(sessionId)) return { messages: [], hasMore: false };
+  const home = opts?.homeDir ?? homedir();
+  const limit = Math.max(1, Math.min(100, opts?.limit ?? DEFAULT_PAGE_LIMIT));
+
+  try {
+    switch (provider) {
+      case "claude-code":
+        return await readClaudePage(home, sessionId, {
+          workspace: opts?.workspace,
+          before: opts?.before,
+          limit,
+        });
+      case "codex":
+        return await readCodexPage(home, sessionId, { before: opts?.before, limit });
+      case "gemini-cli":
+        return await readGeminiPage(home, sessionId, { before: opts?.before, limit });
+      case "antigravity":
+        // Never touch Antigravity's private conversation DB files.
+        return { messages: [], hasMore: false };
+    }
+  } catch {
+    return { messages: [], hasMore: false };
+  }
 }
 
 /**
@@ -677,29 +932,10 @@ export async function readLocalCliSessionMessages(
   sessionId: string,
   opts?: ReadLocalCliSessionMessagesOptions
 ): Promise<ImportedCliMessage[]> {
-  if (!isSafeSessionId(sessionId)) return [];
-  const home = opts?.homeDir ?? homedir();
-  const maxMessages = opts?.maxMessages ?? DEFAULT_MAX_MESSAGES;
-
-  let messages: ImportedCliMessage[] = [];
-  try {
-    switch (provider) {
-      case "claude-code":
-        messages = await readClaudeMessages(home, sessionId, opts?.workspace);
-        break;
-      case "codex":
-        messages = await readCodexMessages(home, sessionId);
-        break;
-      case "gemini-cli":
-        messages = await readGeminiMessages(home, sessionId);
-        break;
-      case "antigravity":
-        // Never touch Antigravity's private conversation DB files.
-        return [];
-    }
-  } catch {
-    return [];
-  }
-
-  return messages.slice(-maxMessages);
+  const page = await readLocalCliSessionPage(provider, sessionId, {
+    workspace: opts?.workspace,
+    homeDir: opts?.homeDir,
+    limit: opts?.maxMessages ?? DEFAULT_MAX_MESSAGES,
+  });
+  return page.messages;
 }

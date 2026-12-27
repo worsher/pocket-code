@@ -73,6 +73,7 @@ const SINGLE_RESPONSE_BY_REQUEST = new Map<string, string>([
   ["approval-response", "approval-ack"],
   ["list-cli-sessions", "cli-sessions-list"],
   ["adopt-cli-session", "cli-session-adopted"],
+  ["load-cli-history", "cli-history-page"],
 ]);
 
 function payloadRecord(payload: unknown): Record<string, unknown> {

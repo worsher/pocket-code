@@ -231,8 +231,15 @@ describe("WebAgentStore", () => {
       cliSessionId: "cli_abc",
       messages: [
         { role: "user", content: "old question" },
-        { role: "assistant", content: "old answer" },
+        {
+          role: "assistant",
+          content: "old answer",
+          thinking: "checked files",
+          toolCalls: [{ toolName: "Read", args: { file_path: "a.ts" } }],
+        },
       ],
+      hasMore: true,
+      nextCursor: "b:1024",
       switchedProjectId: "22222222-2222-4222-8222-222222222222",
       switchedSessionId: "s_switched",
       _reqId: adoptFrame._reqId,
@@ -248,12 +255,51 @@ describe("WebAgentStore", () => {
       "user:old question",
       "assistant:old answer",
     ]);
+    expect(store.getState().messages[1].thinking).toBe("checked files");
+    expect(store.getState().messages[1].toolCalls?.[0].toolName).toBe("Read");
+    expect(store.getState().cliHistory).toMatchObject({ hasMore: true, nextCursor: "b:1024" });
+
+    // Reconnect opened a new WebSocket for the switched project session.
+    const ws2 = FakeWebSocket.instances.at(-1)!;
+    ws2.open();
+    ws2.receive({ type: "session", sessionId: "s_switched", projectId: "22222222-2222-4222-8222-222222222222" });
+
+    // Load older page and verify prepend
+    const moreP = store.loadMoreCliHistory();
+    const moreFrame = JSON.parse(ws2.sent.at(-1)!);
+    expect(moreFrame).toMatchObject({
+      type: "load-cli-history",
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+      before: "b:1024",
+      limit: 30,
+    });
+    ws2.receive({
+      type: "cli-history-page",
+      provider: "claude-code",
+      cliSessionId: "cli_abc",
+      messages: [
+        { role: "user", content: "earliest q" },
+        { role: "assistant", content: "earliest a" },
+      ],
+      hasMore: false,
+      _reqId: moreFrame._reqId,
+    });
+    expect(await moreP).toBe(2);
+    expect(store.getState().messages.map((m) => `${m.role}:${m.content}`)).toEqual([
+      "user:earliest q",
+      "assistant:earliest a",
+      "user:old question",
+      "assistant:old answer",
+    ]);
+    expect(store.getState().cliHistory?.hasMore).toBe(false);
 
     store.startNewSession();
     expect(store.getState().sessionId).toBeNull();
     expect(store.getState().messages).toHaveLength(0);
     expect(store.getState().goal).toBeNull();
     expect(store.getState().activeCliSession).toBeNull();
+    expect(store.getState().cliHistory).toBeNull();
   });
 
   it("captures workspaceCatalog and supports loading, switching, and deleting sessions/projects", async () => {

@@ -352,6 +352,16 @@ export const AdoptCliSessionMessage = z.object({
   _reqId: optStr(128),
 });
 
+export const LoadCliHistoryMessage = z.object({
+  type: z.literal("load-cli-history"),
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
+  cliSessionId: z.string().min(1).max(256),
+  workspace: optStr(4096),
+  before: optStr(128),
+  limit: z.number().int().min(1).max(100).optional(),
+  _reqId: optStr(128),
+});
+
 /** Discriminated union of all valid business messages */
 export const WsMessage = z.discriminatedUnion("type", [
   RegisterMessage,
@@ -371,6 +381,7 @@ export const WsMessage = z.discriminatedUnion("type", [
   SetApprovalPolicyMessage,
   ListCliSessionsMessage,
   AdoptCliSessionMessage,
+  LoadCliHistoryMessage,
   SyncPullMessage,
   SyncFileMessage,
   SyncPushMessage,
@@ -390,6 +401,7 @@ export type ApprovalResponseMessageType = z.infer<typeof ApprovalResponseMessage
 export type SetApprovalPolicyMessageType = z.infer<typeof SetApprovalPolicyMessage>;
 export type ListCliSessionsMessageType = z.infer<typeof ListCliSessionsMessage>;
 export type AdoptCliSessionMessageType = z.infer<typeof AdoptCliSessionMessage>;
+export type LoadCliHistoryMessageType = z.infer<typeof LoadCliHistoryMessage>;
 export type SyncPushFileChangeType = z.infer<typeof SyncPushFileChange>;
 export type SyncPushMessageType = z.infer<typeof SyncPushMessage>;
 export type GitCredentialProviderType = z.infer<typeof GitCredentialProvider>;

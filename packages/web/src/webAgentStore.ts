@@ -78,6 +78,15 @@ export interface ServerSessionSummary {
   messageCount: number;
 }
 
+export interface CliHistoryPagination {
+  provider: CliProvider;
+  cliSessionId: string;
+  workspace?: string;
+  hasMore: boolean;
+  nextCursor?: string;
+  loading: boolean;
+}
+
 export interface AgentState {
   messages: Message[];
   phase: StreamingPhase;
@@ -100,10 +109,39 @@ export interface AgentState {
   cliSessionsLoading: boolean;
   cliSessionsError: string | null;
   activeCliSession: { provider: CliProvider; cliSessionId: string } | null;
+  cliHistory: CliHistoryPagination | null;
   lastUsage: UsageSnapshot | null;
   previewUrl: string | null;
   notificationsEnabled: boolean;
   actionError: string | null;
+}
+
+type RawImportedCliMsg = {
+  role: "user" | "assistant";
+  content: string;
+  thinking?: string;
+  toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+};
+
+function toImportedUiMessages(items: RawImportedCliMsg[], prefix: string): Message[] {
+  const now = Date.now();
+  return items.map((m, i) => ({
+    id: `${prefix}_${i}_${now}`,
+    role: m.role,
+    content: m.content,
+    ...(m.thinking ? { thinking: m.thinking } : {}),
+    ...(m.toolCalls && m.toolCalls.length > 0
+      ? {
+          toolCalls: m.toolCalls.map((tc, idx) => ({
+            callId: `${prefix}_${i}_tc_${idx}`,
+            toolName: tc.toolName,
+            args: tc.args,
+            result: Object.keys(tc.args).length > 0 ? tc.args : "已执行",
+          })),
+        }
+      : {}),
+    timestamp: now + i,
+  }));
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -142,6 +180,7 @@ export class WebAgentStore {
       cliSessionsLoading: false,
       cliSessionsError: null,
       activeCliSession: null,
+      cliHistory: null,
       lastUsage: null,
       previewUrl: null,
       notificationsEnabled: Boolean(settings.notificationsEnabled),
@@ -364,13 +403,15 @@ export class WebAgentStore {
   ): Promise<void> {
     try {
       const resp = await this.conn.adoptCliSession(provider, cliSessionId, opts);
-      const now = Date.now();
-      const importedMsgs: Message[] = (resp.messages ?? []).map((m, i) => ({
-        id: `cli_imp_${i}_${now}`,
-        role: m.role,
-        content: m.content,
-        timestamp: now + i,
-      }));
+      const importedMsgs = toImportedUiMessages(resp.messages ?? [], "cli_imp");
+      const cliHistory: CliHistoryPagination = {
+        provider: resp.provider,
+        cliSessionId: resp.cliSessionId,
+        ...(resp.workspace ? { workspace: resp.workspace } : {}),
+        hasMore: Boolean(resp.hasMore),
+        ...(resp.nextCursor ? { nextCursor: resp.nextCursor } : {}),
+        loading: false,
+      };
 
       if (resp.switchedProjectId && resp.switchedSessionId) {
         this.toolCallMeta.clear();
@@ -388,6 +429,7 @@ export class WebAgentStore {
           projectId: resp.switchedProjectId,
           model: resp.provider,
           activeCliSession: { provider: resp.provider, cliSessionId: resp.cliSessionId },
+          cliHistory,
           pendingApprovals: [],
           changedFiles: {},
           goal: null,
@@ -401,6 +443,7 @@ export class WebAgentStore {
 
       this.setState({
         activeCliSession: { provider: resp.provider, cliSessionId: resp.cliSessionId },
+        cliHistory,
         model: resp.provider,
         ...(importedMsgs.length > 0 && this.state.messages.length === 0
           ? { messages: importedMsgs }
@@ -413,6 +456,41 @@ export class WebAgentStore {
         actionError: `接管 CLI 会话失败: ${err instanceof Error ? err.message : String(err)}`,
       });
       throw err;
+    }
+  }
+
+  async loadMoreCliHistory(): Promise<number> {
+    const h = this.state.cliHistory;
+    if (!h || !h.hasMore || !h.nextCursor || h.loading) return 0;
+    this.setState({ cliHistory: { ...h, loading: true }, actionError: null });
+    try {
+      const resp = await this.conn.loadCliHistory({
+        provider: h.provider,
+        cliSessionId: h.cliSessionId,
+        ...(h.workspace ? { workspace: h.workspace } : {}),
+        before: h.nextCursor,
+        limit: 30,
+      });
+      const older = toImportedUiMessages(
+        resp.messages ?? [],
+        `cli_old_${this.state.messages.length}`
+      );
+      this.setState({
+        messages: [...older, ...this.state.messages],
+        cliHistory: {
+          ...h,
+          hasMore: Boolean(resp.hasMore),
+          ...(resp.nextCursor ? { nextCursor: resp.nextCursor } : { nextCursor: undefined }),
+          loading: false,
+        },
+      });
+      return older.length;
+    } catch (err) {
+      this.setState({
+        cliHistory: { ...h, loading: false },
+        actionError: `加载更早对话失败: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      return 0;
     }
   }
 
@@ -459,6 +537,7 @@ export class WebAgentStore {
       goal: null,
       stopReason: null,
       activeCliSession: null,
+      cliHistory: null,
       lastUsage: null,
       previewUrl: null,
       actionError: null,
@@ -514,6 +593,7 @@ export class WebAgentStore {
       changedFiles: {},
       goal: null,
       stopReason: null,
+      cliHistory: null,
       actionError: null,
     });
     this.conn.connect();
@@ -554,6 +634,7 @@ export class WebAgentStore {
       goal: null,
       stopReason: null,
       activeCliSession: null,
+      cliHistory: null,
       lastUsage: null,
       previewUrl: null,
       sessions: [],

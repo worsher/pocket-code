@@ -546,7 +546,8 @@ export class ServerConnection {
         data.type === "approval-policy-updated" ||
         data.type === "approval-ack" ||
         data.type === "cli-sessions-list" ||
-        data.type === "cli-session-adopted": {
+        data.type === "cli-session-adopted" ||
+        data.type === "cli-history-page": {
         if (data.type === "approval-policy-updated" && typeof data.mode === "string") {
           this.handlers.onApprovalMode?.(data.mode as ApprovalPolicyModeType);
         }
@@ -763,7 +764,14 @@ export class ServerConnection {
     type: "cli-session-adopted";
     provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
     cliSessionId: string;
-    messages?: Array<{ role: "user" | "assistant"; content: string }>;
+    messages?: Array<{
+      role: "user" | "assistant";
+      content: string;
+      thinking?: string;
+      toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+    }>;
+    hasMore?: boolean;
+    nextCursor?: string;
     workspace?: string;
     switchedProjectId?: string;
     switchedSessionId?: string;
@@ -780,8 +788,45 @@ export class ServerConnection {
         _reqId: reqId,
       },
       reqId,
-      15_000,
+      20_000,
       "Adopt CLI session"
+    );
+  }
+
+  loadCliHistory(opts: {
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
+    cliSessionId: string;
+    workspace?: string;
+    before?: string;
+    limit?: number;
+  }): Promise<{
+    type: "cli-history-page";
+    provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
+    cliSessionId: string;
+    messages: Array<{
+      role: "user" | "assistant";
+      content: string;
+      thinking?: string;
+      toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+    }>;
+    hasMore: boolean;
+    nextCursor?: string;
+    _reqId?: string;
+  }> {
+    const reqId = `clh_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return this.request(
+      {
+        type: "load-cli-history",
+        provider: opts.provider,
+        cliSessionId: opts.cliSessionId,
+        ...(opts.workspace ? { workspace: opts.workspace } : {}),
+        ...(opts.before ? { before: opts.before } : {}),
+        ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+        _reqId: reqId,
+      },
+      reqId,
+      20_000,
+      "Load CLI history"
     );
   }
 

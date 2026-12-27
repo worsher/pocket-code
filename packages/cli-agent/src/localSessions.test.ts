@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   discoverLocalCliSessions,
   readLocalCliSessionMessages,
+  readLocalCliSessionPage,
 } from "./localSessions.js";
 
 const dirs: string[] = [];
@@ -195,5 +196,117 @@ describe("readLocalCliSessionMessages", () => {
     expect(
       await readLocalCliSessionMessages("claude-code", "../secret", { homeDir: fakeHome })
     ).toEqual([]);
+  });
+});
+
+describe("readLocalCliSessionPage", () => {
+  it("paginates Claude JSONL backward across multiple pages with thinking/toolCalls and skips tool_result user lines", async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "pc-cli-page-"));
+    dirs.push(fakeHome);
+
+    const claudeDir = join(fakeHome, ".claude", "projects", "-ws");
+    mkdirSync(claudeDir, { recursive: true });
+    const lines = [
+      JSON.stringify({ type: "user", message: { role: "user", content: "Turn 1 user" } }),
+      JSON.stringify({
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "plan step 1" },
+            { type: "tool_use", name: "Read", input: { file_path: "src/index.ts" } },
+          ],
+        },
+      }),
+      // Pure tool_result user record must be skipped
+      JSON.stringify({
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "t1", content: "huge file body" }],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: "Turn 1 done" }] },
+      }),
+      JSON.stringify({ type: "user", message: { role: "user", content: "Turn 2 user" } }),
+      JSON.stringify({
+        type: "assistant",
+        message: { role: "assistant", content: [{ type: "text", text: "Turn 2 done" }] },
+      }),
+    ];
+    writeFileSync(join(claudeDir, "cc-paged.jsonl"), `${lines.join("\n")}\n`);
+
+    const p1 = await readLocalCliSessionPage("claude-code", "cc-paged", {
+      homeDir: fakeHome,
+      limit: 2,
+    });
+    expect(p1.messages.map((m) => `${m.role}:${m.content}`)).toEqual([
+      "user:Turn 2 user",
+      "assistant:Turn 2 done",
+    ]);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.nextCursor).toMatch(/^b:\d+$/);
+
+    const p2 = await readLocalCliSessionPage("claude-code", "cc-paged", {
+      homeDir: fakeHome,
+      before: p1.nextCursor,
+      limit: 2,
+    });
+    expect(p2.messages).toHaveLength(2);
+    expect(p2.messages[0]).toMatchObject({
+      role: "assistant",
+      content: "",
+      thinking: "plan step 1",
+      toolCalls: [{ toolName: "Read", args: { file_path: "src/index.ts" } }],
+    });
+    expect(p2.messages[1]).toMatchObject({ role: "assistant", content: "Turn 1 done" });
+    expect(p2.hasMore).toBe(true);
+
+    const p3 = await readLocalCliSessionPage("claude-code", "cc-paged", {
+      homeDir: fakeHome,
+      before: p2.nextCursor,
+      limit: 2,
+    });
+    expect(p3.messages.map((m) => `${m.role}:${m.content}`)).toEqual(["user:Turn 1 user"]);
+    expect(p3.hasMore).toBe(false);
+    expect(p3.nextCursor).toBeUndefined();
+  });
+
+  it("paginates Gemini messages using index cursor", async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "pc-cli-gem-page-"));
+    dirs.push(fakeHome);
+
+    const geminiDir = join(fakeHome, ".gemini", "tmp", "h", "chats");
+    mkdirSync(geminiDir, { recursive: true });
+    writeFileSync(
+      join(geminiDir, "session-gem-p.json"),
+      JSON.stringify({
+        sessionId: "gem-p",
+        messages: [
+          { type: "user", content: "u1" },
+          { type: "gemini", content: "a1" },
+          { type: "user", content: "u2" },
+          { type: "gemini", content: "a2" },
+        ],
+      })
+    );
+
+    const p1 = await readLocalCliSessionPage("gemini-cli", "gem-p", {
+      homeDir: fakeHome,
+      limit: 2,
+    });
+    expect(p1.messages.map((m) => m.content)).toEqual(["u2", "a2"]);
+    expect(p1.hasMore).toBe(true);
+    expect(p1.nextCursor).toBe("i:2");
+
+    const p2 = await readLocalCliSessionPage("gemini-cli", "gem-p", {
+      homeDir: fakeHome,
+      before: p1.nextCursor,
+      limit: 2,
+    });
+    expect(p2.messages.map((m) => m.content)).toEqual(["u1", "a1"]);
+    expect(p2.hasMore).toBe(false);
   });
 });

@@ -922,6 +922,11 @@ button, select, input, textarea { font: inherit; }
   color: #071018;
   font-weight: 600;
 }
+.load-more-bar {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 10px;
+}
 
 /* Mobile bottom nav (hidden on desktop) */
 .mobile-bottom-nav { display: none; }

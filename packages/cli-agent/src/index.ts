@@ -27,11 +27,15 @@ export { geminiAdapter } from "./gemini.js";
 export {
   discoverLocalCliSessions,
   readLocalCliSessionMessages,
+  readLocalCliSessionPage,
   parseAgyConversationsListOutput,
   type LocalCliSessionInfo,
+  type ImportedCliToolCall,
   type ImportedCliMessage,
+  type CliHistoryPage,
   type DiscoverLocalCliSessionsOptions,
   type ReadLocalCliSessionMessagesOptions,
+  type ReadLocalCliSessionPageOptions,
 } from "./localSessions.js";
 
 /** 按 id 索引的可用适配器。 */

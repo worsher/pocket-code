@@ -265,9 +265,16 @@ export const CliSessionsListMsg = z.object({
   _reqId: z.string().optional(),
 });
 
+export const ImportedCliToolCall = z.object({
+  toolName: z.string(),
+  args: z.record(z.unknown()),
+});
+
 export const ImportedCliMessage = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string(),
+  thinking: z.string().optional(),
+  toolCalls: z.array(ImportedCliToolCall).optional(),
 });
 
 export const CliSessionAdoptedMsg = z.object({
@@ -275,9 +282,21 @@ export const CliSessionAdoptedMsg = z.object({
   provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
   cliSessionId: z.string(),
   messages: z.array(ImportedCliMessage).optional(),
+  hasMore: z.boolean().optional(),
+  nextCursor: z.string().optional(),
   workspace: z.string().optional(),
   switchedProjectId: z.string().optional(),
   switchedSessionId: z.string().optional(),
+  _reqId: z.string().optional(),
+});
+
+export const CliHistoryPageMsg = z.object({
+  type: z.literal("cli-history-page"),
+  provider: z.enum(["claude-code", "codex", "gemini-cli", "antigravity"]),
+  cliSessionId: z.string(),
+  messages: z.array(ImportedCliMessage),
+  hasMore: z.boolean(),
+  nextCursor: z.string().optional(),
   _reqId: z.string().optional(),
 });
 
@@ -312,6 +331,7 @@ export const ServerOutbound = z.union([
   ApprovalAckMsg,
   CliSessionsListMsg,
   CliSessionAdoptedMsg,
+  CliHistoryPageMsg,
   ServerErrorMsg,
   ResyncRequiredMsg,
 ]);

@@ -4,7 +4,11 @@
 
 import { createSession, runAgent, type AgentSession } from "./agent.js";
 import { ApprovalCoordinator, defaultApprovalMode } from "./approvalCoordinator.js";
-import { discoverLocalCliSessions, readLocalCliSessionMessages } from "./cli/index.js";
+import {
+  discoverLocalCliSessions,
+  readLocalCliSessionPage,
+  type ImportedCliMessage,
+} from "./cli/index.js";
 import { getServerV2Root, getWorkspaceHandle, getWorkspaceRoot } from "./tools.js";
 import { buildToolRegistry } from "@pocket-code/agent-core";
 import { createNodeBackend } from "./nodeBackend.js";
@@ -2026,19 +2030,30 @@ export function createMessageHandler(
               }
             }
 
-            const importedMessages =
+            const page =
               msg.importHistory === false
-                ? []
-                : await readLocalCliSessionMessages(msg.provider, msg.cliSessionId, {
+                ? { messages: [] as ImportedCliMessage[], hasMore: false }
+                : await readLocalCliSessionPage(msg.provider, msg.cliSessionId, {
                     workspace: requestedWorkspace || session.workspace,
+                    limit: 30,
                   });
+            const coreMessages = page.messages.map((m) => ({
+              role: m.role,
+              content:
+                m.content ||
+                (m.toolCalls && m.toolCalls.length > 0
+                  ? `[Tool: ${m.toolCalls.map((t) => t.toolName).join(", ")}]`
+                  : m.thinking
+                    ? `[Thinking] ${m.thinking.slice(0, 200)}`
+                    : ""),
+            }));
 
             if (auth && targetProjectId) {
               const switchedSessionId = randomUUID();
               saveSession(
                 switchedSessionId,
                 auth.userId,
-                importedMessages,
+                coreMessages,
                 msg.provider,
                 targetProjectId
               );
@@ -2049,7 +2064,9 @@ export function createMessageHandler(
                 type: "cli-session-adopted",
                 provider: msg.provider,
                 cliSessionId: msg.cliSessionId,
-                messages: importedMessages,
+                messages: page.messages,
+                hasMore: page.hasMore,
+                ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                 workspace: requestedWorkspace,
                 switchedProjectId: targetProjectId,
                 switchedSessionId,
@@ -2063,8 +2080,8 @@ export function createMessageHandler(
               [msg.provider]: msg.cliSessionId,
             };
             session.modelKey = msg.provider;
-            if (importedMessages.length > 0 && session.messages.length === 0) {
-              session.messages = importedMessages;
+            if (coreMessages.length > 0 && session.messages.length === 0) {
+              session.messages = coreMessages;
               saveSession(
                 session.sessionId,
                 session.userId,
@@ -2078,8 +2095,32 @@ export function createMessageHandler(
               type: "cli-session-adopted",
               provider: msg.provider,
               cliSessionId: msg.cliSessionId,
-              messages: importedMessages,
+              messages: page.messages,
+              hasMore: page.hasMore,
+              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
               workspace: session.workspace,
+              ...(msg._reqId ? { _reqId: msg._reqId } : {}),
+            } satisfies ServerOutboundType);
+            break;
+          }
+
+          case "load-cli-history": {
+            if (!session) {
+              send({ type: "error", error: "No session. Send init first." });
+              return;
+            }
+            const page = await readLocalCliSessionPage(msg.provider, msg.cliSessionId, {
+              workspace: msg.workspace?.trim() || session.workspace,
+              before: msg.before,
+              limit: msg.limit ?? 30,
+            });
+            send({
+              type: "cli-history-page",
+              provider: msg.provider,
+              cliSessionId: msg.cliSessionId,
+              messages: page.messages,
+              hasMore: page.hasMore,
+              ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
               ...(msg._reqId ? { _reqId: msg._reqId } : {}),
             } satisfies ServerOutboundType);
             break;

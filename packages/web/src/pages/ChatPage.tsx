@@ -74,6 +74,19 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
     setShowScrollBottom(false);
   }
 
+  async function handleLoadMoreHistory() {
+    const el = messagesRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+    nearBottomRef.current = false;
+    const added = await store.loadMoreCliHistory();
+    if (added > 0 && el) {
+      requestAnimationFrame(() => {
+        el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+      });
+    }
+  }
+
   useEffect(() => {
     if (nearBottomRef.current) {
       bottomRef.current?.scrollIntoView({ behavior: "auto" });
@@ -261,6 +274,18 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
 
       <div className="messages-wrap">
         <div className="messages" ref={messagesRef} onScroll={onScrollMessages}>
+          {state.cliHistory?.hasMore && (
+            <div className="load-more-bar">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={state.cliHistory.loading || !state.connected}
+                onClick={() => void handleLoadMoreHistory()}
+              >
+                {state.cliHistory.loading ? "正在加载更早记录…" : "↑ 加载更早的 CLI 对话记录"}
+              </button>
+            </div>
+          )}
           {state.messages.length === 0 && (
             <div className="chat-empty">
               <h2>Pocket Code 远程工作台</h2>
