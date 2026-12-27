@@ -12,7 +12,7 @@ import { bytesToBase64, type SyncFsAdapter } from "@pocket-code/workspace-core";
 
 const TEXT_DECODER = new TextDecoder();
 const DEP_CACHE_PREFIX = "pc-web-dep:";
-const BUILDER_URL = "/preview-builder/builder.html";
+const BUILDER_URL = `${import.meta.env.BASE_URL || "/"}preview-builder/builder.html`;
 const INIT_TIMEOUT_MS = 20_000;
 
 export type EsbuildCompileResult =

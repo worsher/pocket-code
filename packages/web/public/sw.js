@@ -1,6 +1,9 @@
 /* Pocket Code PWA Service Worker — App Shell cache + Web Push */
-const CACHE_NAME = "pocket-code-shell-v1";
-const APP_SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "pocket-code-shell-v2";
+const BASE_PATH = new URL("./", self.location.href).pathname;
+const INDEX_HTML_URL = `${BASE_PATH}index.html`;
+const ICON_URL = `${BASE_PATH}icon.svg`;
+const APP_SHELL = [BASE_PATH, INDEX_HTML_URL, `${BASE_PATH}manifest.webmanifest`, ICON_URL];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -49,17 +52,17 @@ self.addEventListener("fetch", (event) => {
         .then((res) => {
           if (res.ok) {
             const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", clone)).catch(() => {});
+            caches.open(CACHE_NAME).then((cache) => cache.put(INDEX_HTML_URL, clone)).catch(() => {});
           }
           return res;
         })
-        .catch(() => caches.match("/index.html").then((hit) => hit || Response.error()))
+        .catch(() => caches.match(INDEX_HTML_URL).then((hit) => hit || Response.error()))
     );
     return;
   }
 
   // Hashed assets: cache-first with background revalidation.
-  if (url.pathname.startsWith("/assets/")) {
+  if (url.pathname.startsWith(`${BASE_PATH}assets/`)) {
     event.respondWith(
       caches.match(req).then((cached) => {
         const fetched = fetch(req)
@@ -81,7 +84,7 @@ self.addEventListener("push", (event) => {
   let title = "Pocket Code";
   let body = "您有一条新通知";
   let tag = "pocket-code";
-  let url = "/";
+  let url = BASE_PATH;
 
   if (event.data) {
     try {
@@ -102,8 +105,8 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(title, {
       body,
       tag,
-      icon: "/icon.svg",
-      badge: "/icon.svg",
+      icon: ICON_URL,
+      badge: ICON_URL,
       data: { url },
     })
   );
@@ -114,7 +117,7 @@ self.addEventListener("notificationclick", (event) => {
   const targetUrl =
     (event.notification.data && typeof event.notification.data.url === "string"
       ? event.notification.data.url
-      : "/") || "/";
+      : BASE_PATH) || BASE_PATH;
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {

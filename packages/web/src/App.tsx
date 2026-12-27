@@ -111,10 +111,10 @@ function Main({
     setNotifBusy(true);
     try {
       if (state.notificationsEnabled) {
-        await disableWebNotifications(settings.deviceId);
+        await disableWebNotifications(settings.deviceId, settings.relayUrl);
         store.setNotificationsEnabled(false);
       } else {
-        const res = await enableWebNotifications(settings.deviceId);
+        const res = await enableWebNotifications(settings.deviceId, settings.relayUrl);
         if (res.granted) {
           store.setNotificationsEnabled(true);
         }

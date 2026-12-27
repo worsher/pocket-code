@@ -18,15 +18,19 @@ export default function ConnectPage({ settings, onSave, onConnect, onEnterOfflin
   const [paired, setPaired] = useState(Boolean(settings.relayToken && settings.relayMachineId));
   const [pairing, setPairing] = useState(false);
 
+  const baseUrl = import.meta.env.BASE_URL || "/";
   const suggestedRelayUrl = useMemo(() => {
+    const envDefault = import.meta.env.VITE_DEFAULT_RELAY_URL?.trim();
+    if (envDefault) return envDefault;
     if (typeof window === "undefined") return "";
     const { protocol, host, hostname } = window.location;
-    if (protocol === "https:") return `wss://${host}`;
+    const suffix = baseUrl !== "/" ? "/relay" : "";
+    if (protocol === "https:") return `wss://${host}${suffix}`;
     if (protocol === "http:" && hostname !== "localhost" && hostname !== "127.0.0.1") {
-      return `ws://${host}`;
+      return `ws://${host}${suffix}`;
     }
     return "";
-  }, []);
+  }, [baseUrl]);
 
   async function pair() {
     setPairing(true);
@@ -79,7 +83,7 @@ export default function ConnectPage({ settings, onSave, onConnect, onEnterOfflin
     <div className="connect-page">
       <div className="connect-card">
         <div className="connect-brand">
-          <img src="/icon.svg" alt="Pocket Code" width={40} height={40} />
+          <img src={`${baseUrl}icon.svg`} alt="Pocket Code" width={40} height={40} />
           <h1>Pocket Code</h1>
         </div>
         <div className="mode-switch">
