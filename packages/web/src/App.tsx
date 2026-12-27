@@ -11,6 +11,7 @@ import {
   mirrorSettingsToIdb,
   requestPersistentStorage,
   restoreSettingsFromIdb,
+  selectPairedMachine,
   type WebSettings,
 } from "./webStorage";
 import { WebAgentStore } from "./webAgentStore";
@@ -114,6 +115,23 @@ export default function App() {
     );
   }
 
+  const handleSwitchMachine = useCallback(
+    (machineId: string) => {
+      const patch = selectPairedMachine(settingsStore.load(), machineId);
+      if (!patch) return;
+      store?.disconnect();
+      const next = saveSettings(patch);
+      openConnection(next);
+    },
+    [openConnection, saveSettings, settingsStore, store]
+  );
+
+  const handleAddMachine = useCallback(() => {
+    store?.disconnect();
+    setStore(null);
+    saveSettings({ autoConnect: false });
+  }, [saveSettings, store]);
+
   if (!store) {
     return (
       <ConnectPage
@@ -129,6 +147,8 @@ export default function App() {
       store={store}
       settings={settings}
       onSaveSettings={saveSettings}
+      onSwitchMachine={handleSwitchMachine}
+      onAddMachine={handleAddMachine}
       tab={tab}
       onTab={setTab}
       onDisconnect={() => {
@@ -144,6 +164,8 @@ function Main({
   store,
   settings,
   onSaveSettings,
+  onSwitchMachine,
+  onAddMachine,
   tab,
   onTab,
   onDisconnect,
@@ -151,6 +173,8 @@ function Main({
   store: WebAgentStore;
   settings: WebSettings;
   onSaveSettings(patch: Partial<WebSettings>): void;
+  onSwitchMachine(machineId: string): void;
+  onAddMachine(): void;
   tab: TabKey;
   onTab(t: TabKey): void;
   onDisconnect(): void;
@@ -187,7 +211,33 @@ function Main({
             className={`conn-dot ${state.connected ? "on" : "off"}`}
             title={state.connected ? "已连接" : "已断开"}
           />
-          <span className="brand-name">Pocket Code</span>
+          {settings.mode === "relay" && (settings.pairedMachines?.length ?? 0) > 0 ? (
+            <>
+              <span className="brand-name hide-xs">Pocket Code</span>
+              <select
+                className="machine-select"
+                aria-label="切换设备"
+                value={settings.relayMachineId}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "__add__") {
+                    onAddMachine();
+                  } else if (v && v !== settings.relayMachineId) {
+                    onSwitchMachine(v);
+                  }
+                }}
+              >
+                {(settings.pairedMachines ?? []).map((m) => (
+                  <option key={m.machineId} value={m.machineId}>
+                    {m.machineName || m.machineId.slice(0, 8)}
+                  </option>
+                ))}
+                <option value="__add__">+ 配对新设备…</option>
+              </select>
+            </>
+          ) : (
+            <span className="brand-name">Pocket Code</span>
+          )}
         </div>
         <nav className="desktop-nav">
           <button
