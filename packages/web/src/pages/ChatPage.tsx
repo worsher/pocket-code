@@ -499,7 +499,9 @@ function MessageRow({ message }: { message: Message }) {
       {message.thinking && (
         <details className="thinking">
           <summary>思考过程</summary>
-          <pre>{message.thinking}</pre>
+          <div className="thinking-body">
+            <MarkdownView content={message.thinking} variant="thinking" />
+          </div>
         </details>
       )}
       {message.toolCalls?.map((tc, i) => (
@@ -514,11 +516,10 @@ function MessageRow({ message }: { message: Message }) {
       )}
       {message.content && (
         <div className="bubble">
-          {message.role === "assistant" ? (
-            <MarkdownView content={message.content} />
-          ) : (
-            message.content
-          )}
+          <MarkdownView
+            content={message.content}
+            variant={message.role === "assistant" ? "assistant" : "user"}
+          />
         </div>
       )}
       {message.modelUsed && <span className="msg-model">{message.modelUsed}</span>}

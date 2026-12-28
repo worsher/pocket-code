@@ -1,212 +1,100 @@
-// ── Pure TypeScript streaming-safe Markdown parser & lightweight highlighter ──
-// Zero external deps, zero dangerouslySetInnerHTML.
+// ── Pure TypeScript Markdown helpers & lightweight syntax highlighter ──
+// Zero external deps. Used by MarkdownView alongside react-markdown + remark-gfm.
 
-export type MarkdownBlock =
-  | { type: "code"; lang: string; code: string; closed: boolean }
-  | { type: "heading"; level: 1 | 2 | 3 | 4; text: string }
-  | { type: "blockquote"; text: string }
-  | { type: "list"; ordered: boolean; items: string[] }
-  | { type: "hr" }
-  | { type: "paragraph"; text: string };
-
-export type InlineToken =
-  | { type: "text"; text: string }
-  | { type: "code"; text: string }
-  | { type: "bold"; text: string }
-  | { type: "italic"; text: string }
-  | { type: "link"; label: string; href: string };
-
-export type CodeTokenKind = "plain" | "kw" | "str" | "num" | "cmt";
+export type CodeTokenKind = "plain" | "kw" | "str" | "num" | "cmt" | "add" | "del";
 
 export interface CodeToken {
   kind: CodeTokenKind;
   text: string;
 }
 
-const HEADING_RE = /^(#{1,4})\s+(.*)$/;
-const HR_RE = /^(?:[-*_]\s*){3,}$/;
-const UL_RE = /^\s*[-*+]\s+(.*)$/;
-const OL_RE = /^\s*\d+\.\s+(.*)$/;
-const FENCE_RE = /^```([\w.+-]*)\s*$/;
+const FENCE_OPEN_RE = /^\s{0,3}(`{3,}|~{3,})/;
 
-export function parseMarkdownBlocks(src: string): MarkdownBlock[] {
-  if (!src) return [];
+/**
+ * Returns true when `src` ends inside an unclosed fenced code block
+ * (3+ backticks or tildes), so streaming replies can show an indicator.
+ */
+export function detectUnclosedCodeFence(src: string): boolean {
+  if (!src) return false;
   const lines = src.replace(/\r\n/g, "\n").split("\n");
-  const blocks: MarkdownBlock[] = [];
-  let i = 0;
+  let openChar: "`" | "~" | null = null;
+  let openLen = 0;
 
-  while (i < lines.length) {
-    const line = lines[i];
-
-    // Blank line separator
-    if (line.trim() === "") {
-      i++;
-      continue;
-    }
-
-    // Fenced code block (tolerates unclosed fence while streaming)
-    const fenceMatch = line.match(FENCE_RE);
-    if (fenceMatch) {
-      const lang = fenceMatch[1] || "";
-      const codeLines: string[] = [];
-      let closed = false;
-      i++;
-      while (i < lines.length) {
-        if (/^```\s*$/.test(lines[i])) {
-          closed = true;
-          i++;
-          break;
+  for (const line of lines) {
+    if (openChar === null) {
+      const m = line.match(FENCE_OPEN_RE);
+      if (m) {
+        const marker = m[1];
+        const ch = marker[0] as "`" | "~";
+        // Per CommonMark, a backtick info string cannot contain backticks.
+        if (ch === "`" && line.slice(m[0].length).includes("`")) {
+          continue;
         }
-        codeLines.push(lines[i]);
-        i++;
+        openChar = ch;
+        openLen = marker.length;
       }
-      blocks.push({ type: "code", lang, code: codeLines.join("\n"), closed });
-      continue;
-    }
-
-    // Horizontal rule
-    if (HR_RE.test(line.trim())) {
-      blocks.push({ type: "hr" });
-      i++;
-      continue;
-    }
-
-    // Heading (h1 - h4)
-    const headingMatch = line.match(HEADING_RE);
-    if (headingMatch) {
-      blocks.push({
-        type: "heading",
-        level: headingMatch[1].length as 1 | 2 | 3 | 4,
-        text: headingMatch[2],
-      });
-      i++;
-      continue;
-    }
-
-    // Blockquote
-    if (line.trimStart().startsWith(">")) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trimStart().startsWith(">")) {
-        quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
-        i++;
-      }
-      blocks.push({ type: "blockquote", text: quoteLines.join("\n") });
-      continue;
-    }
-
-    // Unordered list
-    if (UL_RE.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = lines[i].match(UL_RE);
-        if (!m) break;
-        items.push(m[1]);
-        i++;
-      }
-      blocks.push({ type: "list", ordered: false, items });
-      continue;
-    }
-
-    // Ordered list
-    if (OL_RE.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length) {
-        const m = lines[i].match(OL_RE);
-        if (!m) break;
-        items.push(m[1]);
-        i++;
-      }
-      blocks.push({ type: "list", ordered: true, items });
-      continue;
-    }
-
-    // Paragraph (stop at next block marker)
-    const paraLines: string[] = [];
-    while (i < lines.length) {
-      const cur = lines[i];
-      if (
-        cur.trim() === "" ||
-        FENCE_RE.test(cur) ||
-        HR_RE.test(cur.trim()) ||
-        HEADING_RE.test(cur) ||
-        cur.trimStart().startsWith(">") ||
-        UL_RE.test(cur) ||
-        OL_RE.test(cur)
-      ) {
-        break;
-      }
-      paraLines.push(cur);
-      i++;
-    }
-    if (paraLines.length > 0) {
-      blocks.push({ type: "paragraph", text: paraLines.join("\n") });
     } else {
-      // Defensive advance to prevent any theoretical infinite loop.
-      i++;
+      const trimmedLeft = line.replace(/^\s{0,3}/, "");
+      let count = 0;
+      while (count < trimmedLeft.length && trimmedLeft[count] === openChar) {
+        count++;
+      }
+      if (count >= openLen && /^\s*$/.test(trimmedLeft.slice(count))) {
+        openChar = null;
+        openLen = 0;
+      }
     }
   }
 
-  return blocks;
+  return openChar !== null;
 }
 
-function isSafeHref(rawHref: string): boolean {
+/**
+ * Allows only `http:`, `https:`, and `mailto:` links.
+ * Returns the trimmed URL or `null` for unsafe/invalid schemes.
+ */
+export function sanitizeMarkdownUrl(rawHref: string | undefined): string | null {
+  if (!rawHref) return null;
   const trimmed = rawHref.trim();
-  if (!trimmed) return false;
+  if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:";
+    if (
+      parsed.protocol === "http:" ||
+      parsed.protocol === "https:" ||
+      parsed.protocol === "mailto:"
+    ) {
+      return trimmed;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-const INLINE_RE =
-  /(`[^`]+`)|(\*\*[^*\n]+\*\*)|(\[[^\]\n]+\]\(([^)\s]+)\))|(\*[^*\n]+\*)/g;
+const RASTER_DATA_IMAGE_RE =
+  /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 
-function pushText(tokens: InlineToken[], text: string): void {
-  if (!text) return;
-  const last = tokens[tokens.length - 1];
-  if (last && last.type === "text") {
-    last.text += text;
-  } else {
-    tokens.push({ type: "text", text });
+/**
+ * Allows `http:`/`https:` image URLs and base64 raster data URIs.
+ * Blocks `data:image/svg+xml` and all other schemes.
+ */
+export function sanitizeImageUrl(rawSrc: string | undefined): string | null {
+  if (!rawSrc) return null;
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return null;
+  if (RASTER_DATA_IMAGE_RE.test(trimmed)) {
+    return trimmed;
   }
-}
-
-export function parseInlineTokens(text: string): InlineToken[] {
-  if (!text) return [];
-  const tokens: InlineToken[] = [];
-  let lastIndex = 0;
-  INLINE_RE.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = INLINE_RE.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      pushText(tokens, text.slice(lastIndex, match.index));
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return trimmed;
     }
-    const full = match[0];
-    if (match[1]) {
-      tokens.push({ type: "code", text: full.slice(1, -1) });
-    } else if (match[2]) {
-      tokens.push({ type: "bold", text: full.slice(2, -2) });
-    } else if (match[3]) {
-      const innerMatch = full.match(/^\[([^\]\n]+)\]\(([^)\s]+)\)$/);
-      if (innerMatch && isSafeHref(innerMatch[2])) {
-        tokens.push({ type: "link", label: innerMatch[1], href: innerMatch[2].trim() });
-      } else {
-        // Neutralize unsafe schemes like javascript:/data: as plain text.
-        pushText(tokens, full);
-      }
-    } else if (match[5]) {
-      tokens.push({ type: "italic", text: full.slice(1, -1) });
-    }
-    lastIndex = match.index + full.length;
+    return null;
+  } catch {
+    return null;
   }
-
-  if (lastIndex < text.length) {
-    pushText(tokens, text.slice(lastIndex));
-  }
-  return tokens;
 }
 
 const KEYWORDS_COMMON = new Set([
@@ -219,6 +107,14 @@ const KEYWORDS_COMMON = new Set([
   "func", "package", "go", "defer", "chan", "select", "range", "echo", "fi", "then", "done",
 ]);
 
+const KEYWORDS_SQL = new Set([
+  "select", "from", "where", "insert", "into", "values", "update", "set", "delete",
+  "create", "table", "alter", "drop", "join", "inner", "left", "right", "full", "outer",
+  "on", "group", "by", "order", "having", "limit", "offset", "as", "and", "or", "not",
+  "null", "is", "in", "like", "distinct", "union", "all", "count", "sum", "avg", "min",
+  "max", "index", "primary", "key", "foreign", "references", "default", "asc", "desc",
+]);
+
 function normalizeLang(lang?: string): string {
   const lower = (lang || "").trim().toLowerCase();
   if (["ts", "tsx", "typescript", "js", "jsx", "javascript", "mjs", "cjs"].includes(lower)) return "js";
@@ -228,14 +124,35 @@ function normalizeLang(lang?: string): string {
   if (["go", "golang"].includes(lower)) return "go";
   if (["rs", "rust"].includes(lower)) return "rs";
   if (["css", "scss"].includes(lower)) return "css";
+  if (["yaml", "yml"].includes(lower)) return "yaml";
+  if (["sql"].includes(lower)) return "sql";
+  if (["diff", "patch"].includes(lower)) return "diff";
   return lower;
 }
 
 export function tokenizeCodeLine(line: string, lang?: string): CodeToken[] {
   if (!line) return [{ kind: "plain", text: "" }];
   const norm = normalizeLang(lang);
-  const hashComment = norm === "py" || norm === "sh";
+
+  if (norm === "diff") {
+    if (line.startsWith("@@")) {
+      return [{ kind: "kw", text: line }];
+    }
+    if (line.startsWith("+") && !line.startsWith("+++")) {
+      return [{ kind: "add", text: line }];
+    }
+    if (line.startsWith("-") && !line.startsWith("---")) {
+      return [{ kind: "del", text: line }];
+    }
+    if (line.startsWith("diff ") || line.startsWith("index ") || line.startsWith("+++") || line.startsWith("---")) {
+      return [{ kind: "cmt", text: line }];
+    }
+    return [{ kind: "plain", text: line }];
+  }
+
+  const hashComment = norm === "py" || norm === "sh" || norm === "yaml";
   const slashComment = norm === "js" || norm === "go" || norm === "rs" || norm === "css" || norm === "";
+  const sqlComment = norm === "sql";
 
   const tokens: CodeToken[] = [];
   let i = 0;
@@ -243,6 +160,10 @@ export function tokenizeCodeLine(line: string, lang?: string): CodeToken[] {
   while (i < line.length) {
     // Line comments
     if (slashComment && line[i] === "/" && line[i + 1] === "/") {
+      tokens.push({ kind: "cmt", text: line.slice(i) });
+      break;
+    }
+    if (sqlComment && line[i] === "-" && line[i + 1] === "-") {
       tokens.push({ kind: "cmt", text: line.slice(i) });
       break;
     }
@@ -285,17 +206,20 @@ export function tokenizeCodeLine(line: string, lang?: string): CodeToken[] {
       let j = i + 1;
       while (j < line.length && /[A-Za-z0-9_$]/.test(line[j])) j++;
       const word = line.slice(i, j);
-      tokens.push({
-        kind: norm !== "json" && KEYWORDS_COMMON.has(word) ? "kw" : (word === "true" || word === "false" || word === "null" ? "kw" : "plain"),
-        text: word,
-      });
+      const isKw =
+        norm === "json"
+          ? word === "true" || word === "false" || word === "null"
+          : norm === "sql"
+            ? KEYWORDS_SQL.has(word.toLowerCase())
+            : KEYWORDS_COMMON.has(word);
+      tokens.push({ kind: isKw ? "kw" : "plain", text: word });
       i = j;
       continue;
     }
 
     // Plain punctuation / whitespace
     let j = i + 1;
-    while (j < line.length && !/[A-Za-z0-9_$"''`/#]/.test(line[j])) j++;
+    while (j < line.length && !/[A-Za-z0-9_$"'`/#-]/.test(line[j])) j++;
     tokens.push({ kind: "plain", text: line.slice(i, j) });
     i = j;
   }
