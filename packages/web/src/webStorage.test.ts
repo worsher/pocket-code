@@ -4,6 +4,7 @@ import {
   createSettingsStore,
   removePairedMachine,
   selectPairedMachine,
+  updatePairedMachine,
   upsertPairedMachine,
 } from "./webStorage";
 
@@ -166,5 +167,72 @@ describe("multi-machine pairing helpers", () => {
     expect(s.pairedMachines).toEqual([]);
     expect(s.relayMachineId).toBe("");
     expect(s.relayToken).toBeUndefined();
+  });
+
+  it("renames and updates relayUrl on active and inactive paired machines safely", () => {
+    const storage = fakeStorage();
+    const store = createSettingsStore(storage);
+    let s = store.save(
+      upsertPairedMachine(store.load(), {
+        machineId: "m_1234567890abcdef",
+        machineName: "Old Name",
+        relayUrl: "wss://aigc.zj.cn/relay",
+        relayToken: "tok-1",
+        projectId: "p-1",
+        sessionId: "s-1",
+      })
+    );
+    s = store.save(
+      upsertPairedMachine(s, {
+        machineId: "m_fedcba0987654321",
+        machineName: "Office",
+        relayUrl: "wss://aigc.zj.cn/relay",
+        relayToken: "tok-2",
+      })
+    );
+
+    // Update active machine (name + relayUrl)
+    const activePatch = updatePairedMachine(s, "m_fedcba0987654321", {
+      machineName: "  公司 Mac  ",
+      relayUrl: "  wss://relay.aigc.zj.cn/relay  ",
+    });
+    expect(activePatch).not.toBeNull();
+    s = store.save(activePatch!);
+    expect(s.relayMachineName).toBe("公司 Mac");
+    expect(s.relayUrl).toBe("wss://relay.aigc.zj.cn/relay");
+    expect(s.pairedMachines?.find((m) => m.machineId === "m_fedcba0987654321")).toMatchObject({
+      machineName: "公司 Mac",
+      relayUrl: "wss://relay.aigc.zj.cn/relay",
+      relayToken: "tok-2",
+    });
+
+    // Update inactive machine without mutating active top-level fields
+    const inactivePatch = updatePairedMachine(s, "m_1234567890abcdef", {
+      machineName: "家里 Mac",
+      relayUrl: "wss://home.example.com/relay",
+    });
+    expect(inactivePatch).not.toBeNull();
+    expect(inactivePatch?.relayMachineName).toBeUndefined();
+    expect(inactivePatch?.relayUrl).toBeUndefined();
+    s = store.save(inactivePatch!);
+    expect(s.relayMachineName).toBe("公司 Mac");
+    expect(s.relayUrl).toBe("wss://relay.aigc.zj.cn/relay");
+    expect(s.pairedMachines?.find((m) => m.machineId === "m_1234567890abcdef")).toMatchObject({
+      machineName: "家里 Mac",
+      relayUrl: "wss://home.example.com/relay",
+      relayToken: "tok-1",
+      projectId: "p-1",
+      sessionId: "s-1",
+    });
+
+    // Empty name falls back to machineId prefix
+    const fallbackPatch = updatePairedMachine(s, "m_fedcba0987654321", {
+      machineName: "   ",
+    });
+    s = store.save(fallbackPatch!);
+    expect(s.relayMachineName).toBe("m_fedcba");
+
+    // Unknown machine returns null
+    expect(updatePairedMachine(s, "does-not-exist", { machineName: "x" })).toBeNull();
   });
 });

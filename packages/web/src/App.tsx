@@ -5,13 +5,16 @@ import FilesPage from "./pages/FilesPage";
 import DiffDrawer from "./components/DiffDrawer";
 import GeekPanel from "./components/GeekPanel";
 import PreviewPanel from "./components/PreviewPanel";
+import SettingsModal from "./components/SettingsModal";
 import {
   canAutoConnect,
   createSettingsStore,
   mirrorSettingsToIdb,
+  removePairedMachine,
   requestPersistentStorage,
   restoreSettingsFromIdb,
   selectPairedMachine,
+  updatePairedMachine,
   type WebSettings,
 } from "./webStorage";
 import { WebAgentStore } from "./webAgentStore";
@@ -92,6 +95,68 @@ export default function App() {
     };
   }, [openConnection, saveSettings, settingsStore]);
 
+  const handleSwitchMachine = useCallback(
+    (machineId: string) => {
+      const patch = selectPairedMachine(settingsStore.load(), machineId);
+      if (!patch) return;
+      store?.disconnect();
+      const next = saveSettings(patch);
+      openConnection(next);
+    },
+    [openConnection, saveSettings, settingsStore, store]
+  );
+
+  const handleAddMachine = useCallback(() => {
+    store?.disconnect();
+    setStore(null);
+    saveSettings({ autoConnect: false });
+  }, [saveSettings, store]);
+
+  const handleUpdateMachine = useCallback(
+    (machineId: string, patch: { machineName?: string; relayUrl?: string }) => {
+      const current = settingsStore.load();
+      const isActive = current.mode === "relay" && current.relayMachineId === machineId;
+      const prevRelayUrl = current.relayUrl;
+      const update = updatePairedMachine(current, machineId, patch);
+      if (!update) return;
+      const next = saveSettings(update);
+      if (isActive && next.relayUrl !== prevRelayUrl) {
+        store?.disconnect();
+        openConnection(next);
+      }
+    },
+    [openConnection, saveSettings, settingsStore, store]
+  );
+
+  const handleRemoveMachine = useCallback(
+    (machineId: string) => {
+      const current = settingsStore.load();
+      const wasActive = current.relayMachineId === machineId;
+      const patch = removePairedMachine(current, machineId);
+      const next = saveSettings(patch);
+      if (wasActive) {
+        store?.disconnect();
+        if (next.relayMachineId && next.relayToken) {
+          openConnection(next);
+        } else {
+          setStore(null);
+        }
+      }
+    },
+    [openConnection, saveSettings, settingsStore, store]
+  );
+
+  const handleUpdateLanServer = useCallback(
+    (serverUrl: string) => {
+      const trimmed = serverUrl.trim();
+      if (!trimmed) return;
+      const next = saveSettings({ mode: "lan", serverUrl: trimmed });
+      store?.disconnect();
+      openConnection(next);
+    },
+    [openConnection, saveSettings, store]
+  );
+
   if (offlineGeek && !store) {
     return (
       <div className="app">
@@ -115,23 +180,6 @@ export default function App() {
     );
   }
 
-  const handleSwitchMachine = useCallback(
-    (machineId: string) => {
-      const patch = selectPairedMachine(settingsStore.load(), machineId);
-      if (!patch) return;
-      store?.disconnect();
-      const next = saveSettings(patch);
-      openConnection(next);
-    },
-    [openConnection, saveSettings, settingsStore, store]
-  );
-
-  const handleAddMachine = useCallback(() => {
-    store?.disconnect();
-    setStore(null);
-    saveSettings({ autoConnect: false });
-  }, [saveSettings, store]);
-
   if (!store) {
     return (
       <ConnectPage
@@ -148,7 +196,10 @@ export default function App() {
       settings={settings}
       onSaveSettings={saveSettings}
       onSwitchMachine={handleSwitchMachine}
+      onUpdateMachine={handleUpdateMachine}
+      onRemoveMachine={handleRemoveMachine}
       onAddMachine={handleAddMachine}
+      onUpdateLanServer={handleUpdateLanServer}
       tab={tab}
       onTab={setTab}
       onDisconnect={() => {
@@ -165,7 +216,10 @@ function Main({
   settings,
   onSaveSettings,
   onSwitchMachine,
+  onUpdateMachine,
+  onRemoveMachine,
   onAddMachine,
+  onUpdateLanServer,
   tab,
   onTab,
   onDisconnect,
@@ -174,13 +228,17 @@ function Main({
   settings: WebSettings;
   onSaveSettings(patch: Partial<WebSettings>): void;
   onSwitchMachine(machineId: string): void;
+  onUpdateMachine(machineId: string, patch: { machineName?: string; relayUrl?: string }): void;
+  onRemoveMachine(machineId: string): void;
   onAddMachine(): void;
+  onUpdateLanServer(serverUrl: string): void;
   tab: TabKey;
   onTab(t: TabKey): void;
   onDisconnect(): void;
 }) {
   const state = useWebAgent(store);
   const [notifBusy, setNotifBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const pendingCount = state.pendingApprovals.length;
   const changedCount = Object.keys(state.changedFiles).length;
@@ -290,6 +348,9 @@ function Main({
               {state.notificationsEnabled ? "🔔" : "🔕"}
             </button>
           )}
+          <button type="button" onClick={() => setSettingsOpen(true)}>
+            设置
+          </button>
           <button type="button" onClick={onDisconnect}>
             断开
           </button>
@@ -352,6 +413,19 @@ function Main({
           <span className="nav-label">Geek</span>
         </button>
       </nav>
+      {settingsOpen && (
+        <SettingsModal
+          settings={settings}
+          connected={state.connected}
+          onClose={() => setSettingsOpen(false)}
+          onSaveSettings={onSaveSettings}
+          onUpdateMachine={onUpdateMachine}
+          onSwitchMachine={onSwitchMachine}
+          onRemoveMachine={onRemoveMachine}
+          onAddMachine={onAddMachine}
+          onUpdateLanServer={onUpdateLanServer}
+        />
+      )}
     </div>
   );
 }

@@ -215,6 +215,39 @@ export function selectPairedMachine(
   };
 }
 
+export function updatePairedMachine(
+  settings: WebSettings,
+  machineId: string,
+  patch: { machineName?: string; relayUrl?: string }
+): Partial<WebSettings> | null {
+  const list = snapshotActiveMachine(settings);
+  const idx = list.findIndex((m) => m.machineId === machineId);
+  if (idx < 0) return null;
+  const existing = list[idx];
+  const nextName =
+    patch.machineName !== undefined
+      ? patch.machineName.trim() || machineId.slice(0, 8)
+      : existing.machineName;
+  const nextRelayUrl =
+    patch.relayUrl !== undefined && patch.relayUrl.trim()
+      ? patch.relayUrl.trim()
+      : existing.relayUrl;
+  const updated: PairedMachine = {
+    ...existing,
+    machineName: nextName,
+    relayUrl: nextRelayUrl,
+  };
+  const nextList = list.map((m, i) => (i === idx ? updated : m));
+  if (settings.relayMachineId === machineId) {
+    return {
+      pairedMachines: nextList,
+      relayMachineName: nextName,
+      relayUrl: nextRelayUrl,
+    };
+  }
+  return { pairedMachines: nextList };
+}
+
 export function removePairedMachine(
   settings: WebSettings,
   machineId: string

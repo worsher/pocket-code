@@ -21,6 +21,10 @@ export default function PreviewPanel({ store, settings, onSaveSettings }: Props)
   const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
+    setTunnelToken(settings.tunnelToken ?? "");
+  }, [settings.tunnelToken]);
+
+  useEffect(() => {
     if (settings.mode !== "relay" || !settings.relayUrl) return;
     const httpBase = settings.relayUrl
       .replace(/^ws:\/\//, "http://")
