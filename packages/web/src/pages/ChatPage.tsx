@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import type { ImageAttachment, Message, ToolCall } from "@pocket-code/client-core";
+import type { ImageAttachment, Message } from "@pocket-code/client-core";
 import type { ApprovalPolicyModeType } from "@pocket-code/wire";
-import { computeBoundedLineDiff } from "../lineDiff";
 import { useWebAgent } from "../useWebAgent";
 import { WEB_MODEL_OPTIONS, type WebAgentStore } from "../webAgentStore";
 import MarkdownView from "../components/MarkdownView";
+import ToolCard from "../components/ToolCard";
 import ApprovalCard from "../components/ApprovalCard";
 import CliSessionsModal from "../components/CliSessionsModal";
 import WorkspaceModal from "../components/WorkspaceModal";
@@ -523,76 +523,6 @@ function MessageRow({ message }: { message: Message }) {
         </div>
       )}
       {message.modelUsed && <span className="msg-model">{message.modelUsed}</span>}
-    </div>
-  );
-}
-
-function ToolCard({ tool }: { tool: ToolCall }) {
-  const result = tool.result as
-    | { success?: boolean; newContent?: string; oldContent?: string; path?: string; isNew?: boolean }
-    | undefined;
-  const isDiff =
-    (tool.toolName === "writeFile" || tool.toolName === "editFile") &&
-    result?.success &&
-    typeof result.newContent === "string";
-  return (
-    <div className="tool-card">
-      <div className="tool-head">
-        <span className="tool-name">⚙ {tool.toolName}</span>
-        <span className="tool-status">{tool.result === undefined ? "running…" : "done"}</span>
-      </div>
-      {isDiff ? (
-        <DiffBlock
-          path={result!.path || String(tool.args.path ?? "unknown")}
-          oldContent={result!.oldContent || ""}
-          newContent={result!.newContent!}
-        />
-      ) : (
-        tool.result !== undefined && (
-          <pre className="tool-result">
-            {typeof tool.result === "string"
-              ? tool.result.slice(0, 600)
-              : JSON.stringify(tool.result, null, 2).slice(0, 600)}
-          </pre>
-        )
-      )}
-    </div>
-  );
-}
-
-function DiffBlock({
-  path,
-  oldContent,
-  newContent,
-}: {
-  path: string;
-  oldContent: string;
-  newContent: string;
-}) {
-  const diff = useMemo(
-    () => computeBoundedLineDiff(oldContent, newContent),
-    [oldContent, newContent]
-  );
-  return (
-    <div className="diff-block">
-      <div className="diff-path">
-        <span>{path}</span>
-        <span className="diff-meta">
-          <span className="stat-add">+{diff.added}</span>{" "}
-          <span className="stat-del">-{diff.removed}</span>
-        </span>
-      </div>
-      {diff.truncated && (
-        <div className="diff-truncated-banner">已截断显示前 1500 行</div>
-      )}
-      <pre>
-        {diff.lines.map((l, i) => (
-          <div key={i} className={`diff-line ${l.kind}`}>
-            {l.kind === "add" ? "+ " : l.kind === "del" ? "- " : "  "}
-            {l.text}
-          </div>
-        ))}
-      </pre>
     </div>
   );
 }

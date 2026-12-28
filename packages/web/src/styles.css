@@ -456,7 +456,7 @@ button, select, input, textarea { font: inherit; }
 .thinking {
   align-self: flex-start;
   width: 100%;
-  max-width: min(92%, 780px);
+  max-width: min(96%, 860px);
   min-width: 0;
   background: rgba(22, 27, 34, 0.72);
   border: 1px solid var(--border);
@@ -688,6 +688,131 @@ button, select, input, textarea { font: inherit; }
 .md-body.md-user .md-table-wrap { border-color: rgba(140, 196, 255, 0.28); }
 .md-body.md-user .md-table th { background: rgba(10, 18, 30, 0.72); }
 
+/* Tool Card & Diff */
+.tool-card {
+  align-self: flex-start;
+  width: 100%;
+  max-width: min(96%, 860px);
+  min-width: 0;
+  background: rgba(22, 27, 34, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  font-size: 12px;
+  min-width: 0;
+}
+.tool-head::-webkit-details-marker { display: none; }
+.tool-head::before {
+  content: "▸";
+  display: inline-block;
+  color: var(--fg-dim);
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+.tool-card[open] > .tool-head::before { transform: rotate(90deg); }
+.tool-head:hover .tool-summary { color: var(--fg); }
+.tool-name {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(139, 148, 158, 0.14);
+  color: var(--fg);
+  flex-shrink: 0;
+}
+.tool-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.tool-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.tool-status { font-size: 11px; color: var(--fg-dim); }
+.tool-status.running { color: var(--accent); }
+.tool-body {
+  border-top: 1px solid var(--border);
+  padding: 8px 10px;
+  background: rgba(10, 13, 18, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.tool-body.tool-body-diff { padding: 0; }
+.tool-desc {
+  font-size: 12px;
+  color: var(--fg-dim);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.tool-cmd-block {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0b0f16;
+  min-width: 0;
+}
+.tool-cmd-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 10px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.tool-cmd-lang { font-family: var(--mono); }
+.tool-cmd {
+  margin: 0;
+  padding: 8px 10px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.tool-section-label {
+  font-size: 11px;
+  color: var(--fg-dim);
+  font-weight: 500;
+}
+.tool-args-pre,
+.tool-result {
+  margin: 0;
+  padding: 8px 10px;
+  background: #0b0f16;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-size: 12px;
+  font-family: var(--mono);
+  max-height: 240px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.tool-empty { font-size: 12px; color: var(--fg-dim); }
+
 @media (max-width: 640px) {
   .msg.assistant .bubble {
     max-width: 100%;
@@ -697,40 +822,11 @@ button, select, input, textarea { font: inherit; }
     max-width: 90%;
     padding: 9px 12px;
   }
-  .thinking { max-width: 100%; }
+  .thinking,
+  .tool-card { max-width: 100%; }
   .md-body { font-size: 13.5px; }
   .md-table { font-size: 12.5px; }
   .md-table th, .md-table td { padding: 6px 9px; }
-}
-
-/* Tool Card & Diff */
-.tool-card {
-  align-self: flex-start;
-  width: 100%;
-  max-width: min(94%, 860px);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  overflow: hidden;
-}
-.tool-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 7px 12px;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-}
-.tool-name { font-weight: 600; }
-.tool-status { color: var(--fg-dim); }
-.tool-result {
-  margin: 0;
-  padding: 8px 12px;
-  background: #0a0d12;
-  overflow-x: auto;
-  font-size: 12px;
-  font-family: var(--mono);
-  max-height: 260px;
 }
 
 .diff-block { margin: 0; }

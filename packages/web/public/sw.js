@@ -1,5 +1,5 @@
 /* Pocket Code PWA Service Worker — App Shell cache + Web Push */
-const CACHE_NAME = "pocket-code-shell-v4";
+const CACHE_NAME = "pocket-code-shell-v5";
 const BASE_PATH = new URL("./", self.location.href).pathname;
 const INDEX_HTML_URL = `${BASE_PATH}index.html`;
 const ICON_URL = `${BASE_PATH}icon.svg`;
