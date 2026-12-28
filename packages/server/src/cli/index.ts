@@ -73,9 +73,19 @@ export async function runCliSession(
   console.log(`[CLI] ${adapter.id}: workspace=${session.workspace}, resume=${resumeSessionId ?? "none"}, msg="${userMessage.slice(0, 80)}"`);
   const approvalMode = session.approvalCoordinator?.getMode();
   const onApproval = session.approvalCoordinator
-    ? (req: { toolName: string; args: Record<string, unknown>; summary?: string }) =>
+    ? (req: {
+        toolName: string;
+        args: Record<string, unknown>;
+        summary?: string;
+        forceAsk?: boolean;
+      }) =>
         session.approvalCoordinator!.requestApproval(
-          { toolName: req.toolName, args: req.args, summary: req.summary },
+          {
+            toolName: req.toolName,
+            args: req.args,
+            summary: req.summary,
+            ...(req.forceAsk ? { forceAsk: true } : {}),
+          },
           onEvent,
           signal
         )

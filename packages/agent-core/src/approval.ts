@@ -1,6 +1,6 @@
 // ── Unified 4-tier High-Risk Tool Approval Policy (zero-dependency) ──
 
-export type ApprovalPolicyMode = "plan" | "safe" | "auto-edit" | "full-auto";
+export type ApprovalPolicyMode = "plan" | "safe" | "auto-edit" | "auto" | "full-auto";
 export type ApprovalRiskLevel = "read" | "write" | "exec" | "git-remote" | "external";
 
 export interface ToolApprovalRequest {
@@ -69,7 +69,19 @@ export function classifyToolRisk(
   }
   if (READ_TOOLS.has(toolName)) return "read";
   if (WRITE_TOOLS.has(toolName)) return "write";
-  if (EXEC_TOOLS.has(toolName)) return "exec";
+  if (EXEC_TOOLS.has(toolName)) {
+    const cmd = String(args.command ?? args.cmd ?? "");
+    if (/\bgit\s+(push|pull|fetch|clone)\b/i.test(cmd)) return "git-remote";
+    if (
+      /\b(sudo|rm\s+-[^\n]*r[^\n]*f|rm\s+-[^\n]*f[^\n]*r|mkfs|dd\s+if=|chmod\s+777|shutdown|reboot)\b/i.test(
+        cmd
+      ) ||
+      /\b(curl|wget)\b[^|\n]*\|\s*(ba)?sh\b/i.test(cmd)
+    ) {
+      return "external";
+    }
+    return "exec";
+  }
   if (GIT_REMOTE_TOOLS.has(toolName)) return "git-remote";
   return "external";
 }
@@ -123,6 +135,7 @@ export function evaluateApprovalPolicy(
   if (mode === "full-auto") return "allow";
   if (mode === "plan") return "deny";
   if (mode === "auto-edit" && riskLevel === "write") return "allow";
+  if (mode === "auto" && (riskLevel === "write" || riskLevel === "exec")) return "allow";
   if (toolName && sessionAllowedTools?.has(toolName)) return "allow";
   return "ask";
 }

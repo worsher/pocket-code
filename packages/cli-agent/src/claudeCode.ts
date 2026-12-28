@@ -34,9 +34,76 @@ function claudePermissionMode(mode: CliSpawnContext["approvalMode"]): string {
       return "plan";
     case "auto-edit":
       return "acceptEdits";
+    case "auto":
+      return "auto";
     default:
       return "default";
   }
+}
+
+function handleClaudeControlLine(
+  line: string,
+  controlCtx: CliControlContext,
+  forceAsk: boolean
+): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  let msg: any;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return false;
+  }
+  if (!msg || typeof msg !== "object") return false;
+
+  if (msg.type === "control_request" && msg.request?.subtype === "can_use_tool") {
+    const requestId = String(msg.request_id ?? "");
+    const toolName = String(msg.request.tool_name ?? "unknown");
+    const input =
+      msg.request.input && typeof msg.request.input === "object"
+        ? (msg.request.input as Record<string, unknown>)
+        : {};
+    controlCtx.pauseIdleTimer();
+    const approvePromise = controlCtx.onApproval
+      ? controlCtx.onApproval({
+          requestId,
+          toolName,
+          args: input,
+          ...(forceAsk ? { forceAsk: true } : {}),
+        })
+      : Promise.resolve({ allow: false, reason: "No approval handler configured" });
+    void approvePromise
+      .catch((err) => ({
+        allow: false,
+        reason: err instanceof Error ? err.message : String(err),
+      }))
+      .then((decision) => {
+        const responseBody = decision.allow
+          ? { behavior: "allow", updatedInput: input }
+          : { behavior: "deny", message: decision.reason || "Denied by user" };
+        controlCtx.writeStdin(
+          JSON.stringify({
+            type: "control_response",
+            response: {
+              subtype: "success",
+              request_id: requestId,
+              response: responseBody,
+            },
+          })
+        );
+      })
+      .finally(() => {
+        controlCtx.resumeIdleTimer();
+      });
+    return true;
+  }
+
+  if (msg.type === "result") {
+    controlCtx.endStdin();
+    return false; // Let parseLine emit usage/error
+  }
+
+  return false;
 }
 
 export const claudeCodeAdapter = {
@@ -124,59 +191,15 @@ export const claudeCodeAdapter = {
   },
 
   handleControlLine(line: string, controlCtx: CliControlContext): boolean {
-    const trimmed = line.trim();
-    if (!trimmed) return false;
-    let msg: any;
-    try {
-      msg = JSON.parse(trimmed);
-    } catch {
-      return false;
-    }
-    if (!msg || typeof msg !== "object") return false;
+    return handleClaudeControlLine(line, controlCtx, false);
+  },
 
-    if (msg.type === "control_request" && msg.request?.subtype === "can_use_tool") {
-      const requestId = String(msg.request_id ?? "");
-      const toolName = String(msg.request.tool_name ?? "unknown");
-      const input =
-        msg.request.input && typeof msg.request.input === "object"
-          ? (msg.request.input as Record<string, unknown>)
-          : {};
-      controlCtx.pauseIdleTimer();
-      const approvePromise = controlCtx.onApproval
-        ? controlCtx.onApproval({ requestId, toolName, args: input })
-        : Promise.resolve({ allow: false, reason: "No approval handler configured" });
-      void approvePromise
-        .catch((err) => ({
-          allow: false,
-          reason: err instanceof Error ? err.message : String(err),
-        }))
-        .then((decision) => {
-          const responseBody = decision.allow
-            ? { behavior: "allow", updatedInput: input }
-            : { behavior: "deny", message: decision.reason || "Denied by user" };
-          controlCtx.writeStdin(
-            JSON.stringify({
-              type: "control_response",
-              response: {
-                subtype: "success",
-                request_id: requestId,
-                response: responseBody,
-              },
-            })
-          );
-        })
-        .finally(() => {
-          controlCtx.resumeIdleTimer();
-        });
-      return true;
-    }
-
-    if (msg.type === "result") {
-      controlCtx.endStdin();
-      return false; // Let parseLine emit usage/error
-    }
-
-    return false;
+  createControlHandler(
+    _userMessage: string,
+    ctx: CliSpawnContext
+  ): (line: string, controlCtx: CliControlContext) => boolean {
+    const forceAsk = ctx.approvalMode === "auto";
+    return (line, controlCtx) => handleClaudeControlLine(line, controlCtx, forceAsk);
   },
 
   extractSessionId(line: string): string | undefined {

@@ -309,19 +309,22 @@ describe("antigravityAdapter ACP runtime", () => {
     }
   });
 
-  it("maps plan and auto-edit approval modes to ACP modeIds", async () => {
+  it("maps plan, auto-edit, and auto approval modes to ACP modeIds", async () => {
     for (const [approvalMode, expectedMode] of [
       ["plan", "plan"],
       ["auto-edit", "accept-edits"],
+      ["auto", "auto"],
     ] as const) {
       const proc = makeFakeAcpProc();
+      const onApproval = vi.fn(async () => ({ allow: true }));
       const run = runCliAgent(
         antigravityAdapter,
         "hello",
         { workspace: "/ws", approvalMode },
         () => {},
         undefined,
-        () => proc
+        () => proc,
+        onApproval
       );
       proc.pushLine({ jsonrpc: "2.0", id: 2, result: { sessionId: `sid-${approvalMode}` } });
       await vi.waitFor(() =>
@@ -331,6 +334,21 @@ describe("antigravityAdapter ACP runtime", () => {
         method: "session/set_mode",
         params: { sessionId: `sid-${approvalMode}`, modeId: expectedMode },
       });
+      if (approvalMode === "auto") {
+        proc.pushLine({
+          jsonrpc: "2.0",
+          id: 77,
+          method: "session/request_permission",
+          params: { toolCall: { title: "Bash", rawInput: { command: "pnpm test" } } },
+        });
+        await vi.waitFor(() => expect(onApproval).toHaveBeenCalledTimes(1));
+        expect(onApproval).toHaveBeenCalledWith({
+          requestId: "77",
+          toolName: "Bash",
+          args: { command: "pnpm test" },
+          forceAsk: true,
+        });
+      }
       proc.pushLine({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
       proc.finish(0);
       await run;

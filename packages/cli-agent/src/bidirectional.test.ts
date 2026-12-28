@@ -46,6 +46,44 @@ describe("claudeCodeAdapter bidirectional protocol & streaming", () => {
       approvalMode: "auto-edit",
     });
     expect(editSpec.args).toContain("acceptEdits");
+
+    const autoSpec = claudeCodeAdapter.buildSpawn("hi", {
+      workspace: "/ws",
+      approvalMode: "auto",
+    });
+    expect(autoSpec.args).not.toContain("--dangerously-skip-permissions");
+    expect(autoSpec.args).toContain("--permission-prompt-tool");
+    expect(autoSpec.args).toContain("auto");
+  });
+
+  it("forwards forceAsk when Claude native auto mode escalates a tool approval", async () => {
+    const proc = makeBidirectionalFakeProc();
+    const onApproval = vi.fn(async () => ({ allow: true }));
+    const run = runCliAgent(
+      claudeCodeAdapter,
+      "run command",
+      { workspace: "/ws", approvalMode: "auto" },
+      () => {},
+      undefined,
+      () => proc,
+      onApproval
+    );
+
+    proc.pushLine({
+      type: "control_request",
+      request_id: "req_auto_1",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "pnpm test" } },
+    });
+    await vi.waitFor(() => expect(onApproval).toHaveBeenCalledTimes(1));
+    expect(onApproval).toHaveBeenCalledWith({
+      requestId: "req_auto_1",
+      toolName: "Bash",
+      args: { command: "pnpm test" },
+      forceAsk: true,
+    });
+    proc.pushLine({ type: "result", subtype: "success", usage: { input_tokens: 1, output_tokens: 1 } });
+    proc.finish(0);
+    await run;
   });
 
   it("streams stream_event deltas without duplicating full assistant text and emits file-changed", () => {
@@ -196,6 +234,49 @@ describe("codexAdapter app-server & mcp args", () => {
     proc.finish(0);
     await run;
   });
+
+  it("maps auto mode to on-failure + workspace-write and forwards forceAsk", async () => {
+    const spec = codexAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "auto" });
+    expect(spec.args).toEqual(["app-server"]);
+    const threadStart = JSON.parse(spec.initialStdinLines![1]);
+    expect(threadStart.params).toMatchObject({
+      approvalPolicy: "on-failure",
+      sandbox: "workspace-write",
+    });
+
+    const proc = makeBidirectionalFakeProc();
+    const onApproval = vi.fn(async () => ({ allow: true }));
+    const run = runCliAgent(
+      codexAdapter,
+      "hi",
+      { workspace: "/ws", approvalMode: "auto" },
+      () => {},
+      undefined,
+      () => proc,
+      onApproval
+    );
+
+    proc.pushLine({
+      jsonrpc: "2.0",
+      id: 43,
+      method: "item/commandExecution/requestApproval",
+      params: { command: "pnpm test" },
+    });
+    await vi.waitFor(() => expect(onApproval).toHaveBeenCalledTimes(1));
+    expect(onApproval).toHaveBeenCalledWith({
+      requestId: "43",
+      toolName: "command_execution",
+      args: { command: "pnpm test" },
+      forceAsk: true,
+    });
+    proc.pushLine({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { usage: { input_tokens: 1, output_tokens: 1 } },
+    });
+    proc.finish(0);
+    await run;
+  });
 });
 
 describe("geminiAdapter ACP & stats", () => {
@@ -216,10 +297,19 @@ describe("geminiAdapter ACP & stats", () => {
   });
 
   it("switches to --acp without --yolo and bridges session/request_permission", async () => {
-    const spec = geminiAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "safe" });
-    expect(spec.args).toContain("--acp");
-    expect(spec.args).not.toContain("--yolo");
-    expect(spec.keepStdinOpen).toBe(true);
+    const planSpec = geminiAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "plan" });
+    expect(planSpec.args).toEqual(expect.arrayContaining(["--acp", "--approval-mode", "plan"]));
+
+    const safeSpec = geminiAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "safe" });
+    expect(safeSpec.args).toEqual(expect.arrayContaining(["--acp", "--approval-mode", "default"]));
+    expect(safeSpec.args).not.toContain("--yolo");
+    expect(safeSpec.keepStdinOpen).toBe(true);
+
+    const editSpec = geminiAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "auto-edit" });
+    expect(editSpec.args).toEqual(expect.arrayContaining(["--acp", "--approval-mode", "auto_edit"]));
+
+    const autoSpec = geminiAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "auto" });
+    expect(autoSpec.args).toEqual(expect.arrayContaining(["--acp", "--approval-mode", "auto_edit"]));
 
     const proc = makeBidirectionalFakeProc();
     const onApproval = vi.fn(async () => ({ allow: true }));

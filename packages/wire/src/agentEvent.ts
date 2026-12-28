@@ -176,7 +176,7 @@ export const TurnReplayResetEvent = z.object({
   seq: z.number().int().positive().optional(),
 });
 
-export const ApprovalPolicyMode = z.enum(["plan", "safe", "auto-edit", "full-auto"]);
+export const ApprovalPolicyMode = z.enum(["plan", "safe", "auto-edit", "auto", "full-auto"]);
 export type ApprovalPolicyModeType = z.infer<typeof ApprovalPolicyMode>;
 
 export const ApprovalDecision = z.enum(["allow-once", "allow-session", "deny"]);

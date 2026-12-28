@@ -37,6 +37,8 @@ function mapApprovalModeToAcpMode(mode?: CliApprovalMode): string | undefined {
       return "plan";
     case "auto-edit":
       return "accept-edits";
+    case "auto":
+      return "auto";
     case "safe":
       return "default";
     default:
@@ -194,6 +196,7 @@ export const antigravityAdapter = {
       if (
         handleAcpPermissionRequest(msg, controlCtx, {
           autoApprove: ctx.approvalMode === "full-auto",
+          forceAsk: ctx.approvalMode === "auto",
         })
       ) {
         return true;

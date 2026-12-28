@@ -61,7 +61,7 @@ export function pickAcpAllowOptionId(options: unknown): string {
 export function handleAcpPermissionRequest(
   msg: Record<string, unknown>,
   controlCtx: CliControlContext,
-  opts?: { autoApprove?: boolean }
+  opts?: { autoApprove?: boolean; forceAsk?: boolean }
 ): boolean {
   if (msg.id === undefined || msg.method !== "session/request_permission") {
     return false;
@@ -88,7 +88,12 @@ export function handleAcpPermissionRequest(
 
   controlCtx.pauseIdleTimer();
   const approvePromise = controlCtx.onApproval
-    ? controlCtx.onApproval({ requestId: String(msg.id), toolName, args })
+    ? controlCtx.onApproval({
+        requestId: String(msg.id),
+        toolName,
+        args,
+        ...(opts?.forceAsk ? { forceAsk: true } : {}),
+      })
     : Promise.resolve({ allow: false, reason: "No approval handler configured" });
 
   void approvePromise

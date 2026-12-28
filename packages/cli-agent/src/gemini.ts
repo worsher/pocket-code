@@ -42,6 +42,18 @@ function toCount(v: unknown): number {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
+function geminiApprovalMode(mode: CliSpawnContext["approvalMode"]): string {
+  switch (mode) {
+    case "plan":
+      return "plan";
+    case "auto-edit":
+    case "auto":
+      return "auto_edit";
+    default:
+      return "default";
+  }
+}
+
 export const geminiAdapter = {
   id: "gemini-cli",
   supportsResume: false,
@@ -72,7 +84,7 @@ export const geminiAdapter = {
       process.env.GEMINI_CLI_MODE !== "stream-json";
 
     if (useAcp) {
-      const args = ["--acp"];
+      const args = ["--acp", "--approval-mode", geminiApprovalMode(ctx.approvalMode)];
       if (geminiModel) args.push("--model", geminiModel);
       args.push(...extArgs);
       return {

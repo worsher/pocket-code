@@ -53,9 +53,76 @@ function codexPolicyParams(mode: CliSpawnContext["approvalMode"]): {
       return { approvalPolicy: "untrusted", sandbox: "read-only" };
     case "auto-edit":
       return { approvalPolicy: "on-request", sandbox: "workspace-write" };
+    case "auto":
+      return { approvalPolicy: "on-failure", sandbox: "workspace-write" };
     default:
       return { approvalPolicy: "untrusted", sandbox: "workspace-write" };
   }
+}
+
+function handleCodexControlLine(
+  line: string,
+  controlCtx: CliControlContext,
+  forceAsk: boolean
+): boolean {
+  const trimmed = line.trim();
+  if (!trimmed) return false;
+  let msg: any;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return false;
+  }
+  if (!msg || typeof msg !== "object") return false;
+
+  if (
+    msg.id !== undefined &&
+    (msg.method === "item/commandExecution/requestApproval" ||
+      msg.method === "item/fileChange/requestApproval")
+  ) {
+    const params = (msg.params && typeof msg.params === "object"
+      ? msg.params
+      : {}) as Record<string, unknown>;
+    const isExec = msg.method === "item/commandExecution/requestApproval";
+    const toolName = isExec ? "command_execution" : "Edit";
+    const args = isExec
+      ? { command: params.command ?? params.cmd ?? "" }
+      : params;
+    controlCtx.pauseIdleTimer();
+    const approvePromise = controlCtx.onApproval
+      ? controlCtx.onApproval({
+          requestId: String(msg.id),
+          toolName,
+          args,
+          ...(forceAsk ? { forceAsk: true } : {}),
+        })
+      : Promise.resolve({ allow: false, reason: "No approval handler configured" });
+    void approvePromise
+      .catch((err) => ({
+        allow: false,
+        reason: err instanceof Error ? err.message : String(err),
+      }))
+      .then((decision) => {
+        controlCtx.writeStdin(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { decision: decision.allow ? "accept" : "decline" },
+          })
+        );
+      })
+      .finally(() => {
+        controlCtx.resumeIdleTimer();
+      });
+    return true;
+  }
+
+  if (msg.method === "turn/completed") {
+    controlCtx.endStdin();
+    return false; // Let parseLine emit usage
+  }
+
+  return false;
 }
 
 export const codexAdapter = {
@@ -145,59 +212,15 @@ export const codexAdapter = {
   },
 
   handleControlLine(line: string, controlCtx: CliControlContext): boolean {
-    const trimmed = line.trim();
-    if (!trimmed) return false;
-    let msg: any;
-    try {
-      msg = JSON.parse(trimmed);
-    } catch {
-      return false;
-    }
-    if (!msg || typeof msg !== "object") return false;
+    return handleCodexControlLine(line, controlCtx, false);
+  },
 
-    if (
-      msg.id !== undefined &&
-      (msg.method === "item/commandExecution/requestApproval" ||
-        msg.method === "item/fileChange/requestApproval")
-    ) {
-      const params = (msg.params && typeof msg.params === "object"
-        ? msg.params
-        : {}) as Record<string, unknown>;
-      const isExec = msg.method === "item/commandExecution/requestApproval";
-      const toolName = isExec ? "command_execution" : "Edit";
-      const args = isExec
-        ? { command: params.command ?? params.cmd ?? "" }
-        : params;
-      controlCtx.pauseIdleTimer();
-      const approvePromise = controlCtx.onApproval
-        ? controlCtx.onApproval({ requestId: String(msg.id), toolName, args })
-        : Promise.resolve({ allow: false, reason: "No approval handler configured" });
-      void approvePromise
-        .catch((err) => ({
-          allow: false,
-          reason: err instanceof Error ? err.message : String(err),
-        }))
-        .then((decision) => {
-          controlCtx.writeStdin(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: msg.id,
-              result: { decision: decision.allow ? "accept" : "decline" },
-            })
-          );
-        })
-        .finally(() => {
-          controlCtx.resumeIdleTimer();
-        });
-      return true;
-    }
-
-    if (msg.method === "turn/completed") {
-      controlCtx.endStdin();
-      return false; // Let parseLine emit usage
-    }
-
-    return false;
+  createControlHandler(
+    _userMessage: string,
+    ctx: CliSpawnContext
+  ): (line: string, controlCtx: CliControlContext) => boolean {
+    const forceAsk = ctx.approvalMode === "auto";
+    return (line, controlCtx) => handleCodexControlLine(line, controlCtx, forceAsk);
   },
 
   extractSessionId(line: string): string | undefined {

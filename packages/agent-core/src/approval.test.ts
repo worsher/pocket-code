@@ -23,7 +23,9 @@ describe("approval policy helpers", () => {
     expect(classifyToolRisk("gitBranch", {})).toBe("read");
     expect(classifyToolRisk("gitBranch", { name: "feat/x" })).toBe("write");
     expect(classifyToolRisk("Write", { file_path: "a.ts" })).toBe("write");
-    expect(classifyToolRisk("runCommand", { command: "rm -rf /tmp/x" })).toBe("exec");
+    expect(classifyToolRisk("runCommand", { command: "rm -rf /tmp/x" })).toBe("external");
+    expect(classifyToolRisk("Bash", { command: "git push origin main" })).toBe("git-remote");
+    expect(classifyToolRisk("Bash", { command: "pnpm test" })).toBe("exec");
     expect(classifyToolRisk("Bash", { command: "ls" })).toBe("exec");
     expect(classifyToolRisk("gitPush", {})).toBe("git-remote");
     expect(classifyToolRisk("mcp.custom.tool", {})).toBe("external");
@@ -42,6 +44,12 @@ describe("approval policy helpers", () => {
 
     expect(evaluateApprovalPolicy("auto-edit", "write")).toBe("allow");
     expect(evaluateApprovalPolicy("auto-edit", "exec")).toBe("ask");
+
+    expect(evaluateApprovalPolicy("auto", "read")).toBe("allow");
+    expect(evaluateApprovalPolicy("auto", "write")).toBe("allow");
+    expect(evaluateApprovalPolicy("auto", "exec")).toBe("allow");
+    expect(evaluateApprovalPolicy("auto", "git-remote")).toBe("ask");
+    expect(evaluateApprovalPolicy("auto", "external")).toBe("ask");
 
     expect(evaluateApprovalPolicy("full-auto", "exec")).toBe("allow");
     expect(evaluateApprovalPolicy("full-auto", "git-remote")).toBe("allow");

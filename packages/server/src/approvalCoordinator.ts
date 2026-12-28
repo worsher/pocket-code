@@ -11,7 +11,13 @@ import type {
   ApprovalPolicyModeType,
 } from "@pocket-code/wire";
 
-const VALID_MODES = new Set<ApprovalPolicyModeType>(["plan", "safe", "auto-edit", "full-auto"]);
+const VALID_MODES = new Set<ApprovalPolicyModeType>([
+  "plan",
+  "safe",
+  "auto-edit",
+  "auto",
+  "full-auto",
+]);
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function defaultApprovalMode(): ApprovalPolicyModeType {
@@ -70,18 +76,22 @@ export class ApprovalCoordinator {
       args: Record<string, unknown>;
       riskLevel?: ApprovalRiskLevel;
       summary?: string;
+      forceAsk?: boolean;
     },
     publish: (ev: AgentEventType) => void,
     signal?: AbortSignal
   ): Promise<{ allow: boolean; reason?: string }> {
     const riskLevel = req.riskLevel ?? classifyToolRisk(req.toolName, req.args);
     const summary = req.summary ?? summarizeToolCall(req.toolName, req.args);
-    const decision = evaluateApprovalPolicy(
+    let decision = evaluateApprovalPolicy(
       this.mode,
       riskLevel,
       this.sessionAllowedTools,
       req.toolName
     );
+    if (req.forceAsk && this.mode !== "full-auto" && decision === "allow") {
+      decision = "ask";
+    }
     if (decision === "allow") {
       return Promise.resolve({ allow: true });
     }

@@ -21,6 +21,7 @@ const POLICY_OPTIONS: Array<{ value: ApprovalPolicyModeType; label: string }> = 
   { value: "plan", label: "Plan 只读" },
   { value: "safe", label: "Safe 安全(默认)" },
   { value: "auto-edit", label: "Auto-Edit 自动改码" },
+  { value: "auto", label: "Auto 智能自动" },
   { value: "full-auto", label: "Full-Auto 全自动" },
 ];
 

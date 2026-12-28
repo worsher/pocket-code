@@ -340,6 +340,7 @@ button, select, input, textarea { font: inherit; }
   max-width: 190px;
 }
 .toolbar-select.policy-full-auto { border-color: var(--red); color: #ffb3ae; }
+.toolbar-select.policy-auto { border-color: var(--green); color: #8ee69c; }
 .toolbar-select.policy-auto-edit { border-color: var(--yellow); }
 .toolbar-select.policy-plan { border-color: var(--accent); }
 

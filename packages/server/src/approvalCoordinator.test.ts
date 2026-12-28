@@ -87,4 +87,47 @@ describe("ApprovalCoordinator", () => {
     await expect(pAbort).resolves.toMatchObject({ allow: false, reason: "Turn aborted" });
     expect(coord.listPending()).toHaveLength(0);
   });
+
+  it("supports auto mode and honors forceAsk unless full-auto", async () => {
+    const events: AgentEventType[] = [];
+    const publish = (ev: AgentEventType) => events.push(ev);
+    const coord = new ApprovalCoordinator("auto", 5000);
+
+    // write and normal exec allowed automatically
+    await expect(
+      coord.requestApproval({ toolName: "writeFile", args: { path: "a.ts", content: "1" } }, publish)
+    ).resolves.toEqual({ allow: true });
+    await expect(
+      coord.requestApproval({ toolName: "Bash", args: { command: "pnpm test" } }, publish)
+    ).resolves.toEqual({ allow: true });
+
+    // git-remote and destructive shell commands still ask
+    const pGit = coord.requestApproval(
+      { toolName: "Bash", args: { command: "git push origin main" } },
+      publish
+    );
+    const pRm = coord.requestApproval(
+      { toolName: "Bash", args: { command: "rm -rf /tmp/foo" } },
+      publish
+    );
+    // forceAsk overrides auto-allow for native CLI escalations
+    const pForce = coord.requestApproval(
+      { toolName: "Bash", args: { command: "pnpm test" }, forceAsk: true },
+      publish
+    );
+    expect(coord.listPending()).toHaveLength(3);
+    coord.cancelAll("cancelled", publish);
+    await expect(pGit).resolves.toEqual({ allow: false, reason: "cancelled" });
+    await expect(pRm).resolves.toEqual({ allow: false, reason: "cancelled" });
+    await expect(pForce).resolves.toEqual({ allow: false, reason: "cancelled" });
+
+    // full-auto still allows even when forceAsk is set
+    coord.setMode("full-auto");
+    await expect(
+      coord.requestApproval(
+        { toolName: "Bash", args: { command: "pnpm test" }, forceAsk: true },
+        publish
+      )
+    ).resolves.toEqual({ allow: true });
+  });
 });

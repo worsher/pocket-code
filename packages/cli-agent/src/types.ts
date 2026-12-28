@@ -3,13 +3,15 @@
 // 变体逐字相同(消费方可用编译期恒等函数映射,漂移即 tsc 报错)。
 // 纯 TS 类型,零运行时依赖;运行时校验用 isCliEvent(./isCliEvent.js)。
 
-export type CliApprovalMode = "plan" | "safe" | "auto-edit" | "full-auto";
+export type CliApprovalMode = "plan" | "safe" | "auto-edit" | "auto" | "full-auto";
 
 export interface CliApprovalRequest {
   requestId: string;
   toolName: string;
   args: Record<string, unknown>;
   summary?: string;
+  /** When true, ApprovalCoordinator must ask the user even in "auto" mode (unless "full-auto"). */
+  forceAsk?: boolean;
 }
 
 export interface CliApprovalDecision {
