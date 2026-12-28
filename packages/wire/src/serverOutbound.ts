@@ -4,7 +4,7 @@
 // 消费者:server 构造处 satisfies 类型约束 + App 的 import type。
 
 import { z } from "zod";
-import { AgentEvent, ApprovalPolicyMode } from "./agentEvent.js";
+import { AgentEvent, ApprovalPolicyMode, CliEffortLevel } from "./agentEvent.js";
 import {
   WorkspaceImportSource,
   WorkspaceProjectCatalogEntry,
@@ -28,6 +28,7 @@ export const ImportedCliMessage = z.object({
   content: z.string(),
   thinking: z.string().optional(),
   toolCalls: z.array(ImportedCliToolCall).optional(),
+  modelUsed: z.string().optional(),
 });
 
 export const SessionCliBinding = z.object({
@@ -61,6 +62,8 @@ export const SessionMsg = z.object({
   approvalMode: ApprovalPolicyMode.optional(),
   /** Hydrated state sent on init/reconnect so Web PWA restores history and live tracking. */
   modelKey: z.string().optional(),
+  cliModel: z.string().optional(),
+  cliEffort: CliEffortLevel.optional(),
   messages: z.array(ImportedCliMessage).optional(),
   cliSession: SessionCliBinding.optional(),
 });

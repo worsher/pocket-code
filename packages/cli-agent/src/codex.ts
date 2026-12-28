@@ -144,6 +144,7 @@ export const codexAdapter = {
       ctx.approvalMode !== "full-auto" &&
       process.env.CODEX_CLI_MODE !== "exec";
 
+    const cliModel = ctx.cliModel?.trim() || undefined;
     if (useAppServer) {
       const { approvalPolicy, sandbox } = codexPolicyParams(ctx.approvalMode);
       const threadMsg = ctx.resumeSessionId
@@ -157,7 +158,12 @@ export const codexAdapter = {
             jsonrpc: "2.0",
             id: 2,
             method: "thread/start",
-            params: { cwd: ctx.workspace, approvalPolicy, sandbox },
+            params: {
+              cwd: ctx.workspace,
+              approvalPolicy,
+              sandbox,
+              ...(cliModel ? { model: cliModel } : {}),
+            },
           };
       return {
         cmd: process.env.CODEX_CLI_PATH || "codex",
@@ -177,10 +183,22 @@ export const codexAdapter = {
             jsonrpc: "2.0",
             id: 3,
             method: "turn/start",
-            params: { input: [{ type: "text", text: message }] },
+            params: {
+              input: [{ type: "text", text: message }],
+              ...(cliModel ? { model: cliModel } : {}),
+              ...(ctx.cliEffort ? { effort: ctx.cliEffort } : {}),
+            },
           }),
         ],
       };
+    }
+
+    const extraArgs: string[] = [];
+    if (cliModel) {
+      extraArgs.push("-m", cliModel);
+    }
+    if (ctx.cliEffort) {
+      extraArgs.push("-c", `model_reasoning_effort="${ctx.cliEffort}"`);
     }
 
     const execArgs = ctx.resumeSessionId
@@ -190,6 +208,7 @@ export const codexAdapter = {
           "--json",
           "--skip-git-repo-check",
           "--dangerously-bypass-approvals-and-sandbox",
+          ...extraArgs,
           ctx.resumeSessionId,
           message,
         ]
@@ -200,6 +219,7 @@ export const codexAdapter = {
           "--skip-git-repo-check",
           // 与 claude 路径 --dangerously-skip-permissions 同级信任(个人工具)
           "--dangerously-bypass-approvals-and-sandbox",
+          ...extraArgs,
           message,
         ];
 

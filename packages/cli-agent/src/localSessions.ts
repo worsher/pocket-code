@@ -32,6 +32,7 @@ export interface ImportedCliMessage {
   content: string;
   thinking?: string;
   toolCalls?: ImportedCliToolCall[];
+  modelUsed?: string;
 }
 
 export interface CliHistoryPage {
@@ -698,7 +699,7 @@ function parseClaudeJsonlLine(line: string): ImportedCliMessage | null {
     const obj = JSON.parse(line) as {
       type?: string;
       isMeta?: boolean;
-      message?: { role?: string; content?: unknown };
+      message?: { role?: string; content?: unknown; model?: unknown };
     };
     if (obj.isMeta) return null;
     const role =
@@ -708,11 +709,16 @@ function parseClaudeJsonlLine(line: string): ImportedCliMessage | null {
           ? "assistant"
           : null;
     if (!role) return null;
+    const rawModel =
+      role === "assistant" && typeof obj.message?.model === "string"
+        ? obj.message.model.trim()
+        : "";
+    const modelUsed = rawModel && rawModel !== "<synthetic>" ? rawModel : undefined;
 
     const rawContent = obj.message?.content;
     if (typeof rawContent === "string") {
       const text = clipText(rawContent, MAX_MESSAGE_CHARS);
-      return text ? { role, content: text } : null;
+      return text ? { role, content: text, ...(modelUsed ? { modelUsed } : {}) } : null;
     }
     if (!Array.isArray(rawContent)) return null;
 
@@ -755,6 +761,7 @@ function parseClaudeJsonlLine(line: string): ImportedCliMessage | null {
       content,
       ...(thinking ? { thinking } : {}),
       ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(modelUsed ? { modelUsed } : {}),
     };
   } catch {
     return null;
@@ -765,16 +772,20 @@ function parseCodexJsonlLine(line: string): ImportedCliMessage | null {
   try {
     const obj = JSON.parse(line) as {
       type?: string;
-      payload?: { type?: string; role?: string; message?: unknown; content?: unknown };
+      payload?: { type?: string; role?: string; message?: unknown; content?: unknown; model?: unknown };
       item?: { type?: string; text?: unknown; command?: unknown };
     };
+    const codexModel =
+      typeof obj.payload?.model === "string" && obj.payload.model.trim()
+        ? obj.payload.model.trim()
+        : undefined;
     if (obj.type === "user_message" && typeof obj.payload?.message === "string") {
       const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
       return content ? { role: "user", content } : null;
     }
     if (obj.type === "agent_message" && typeof obj.payload?.message === "string") {
       const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
-      return content ? { role: "assistant", content } : null;
+      return content ? { role: "assistant", content, ...(codexModel ? { modelUsed: codexModel } : {}) } : null;
     }
     if (obj.type === "event_msg" && obj.payload) {
       if (obj.payload.type === "user_message" && typeof obj.payload.message === "string") {
@@ -783,7 +794,7 @@ function parseCodexJsonlLine(line: string): ImportedCliMessage | null {
       }
       if (obj.payload.type === "agent_message" && typeof obj.payload.message === "string") {
         const content = clipText(obj.payload.message, MAX_MESSAGE_CHARS);
-        return content ? { role: "assistant", content } : null;
+        return content ? { role: "assistant", content, ...(codexModel ? { modelUsed: codexModel } : {}) } : null;
       }
     }
     if (
@@ -792,7 +803,13 @@ function parseCodexJsonlLine(line: string): ImportedCliMessage | null {
       (obj.payload.role === "user" || obj.payload.role === "assistant")
     ) {
       const content = clipText(extractTextFromContent(obj.payload.content), MAX_MESSAGE_CHARS);
-      return content ? { role: obj.payload.role, content } : null;
+      return content
+        ? {
+            role: obj.payload.role,
+            content,
+            ...(obj.payload.role === "assistant" && codexModel ? { modelUsed: codexModel } : {}),
+          }
+        : null;
     }
     if (obj.type === "item.completed" && obj.item) {
       if (obj.item.type === "agent_message" && typeof obj.item.text === "string") {

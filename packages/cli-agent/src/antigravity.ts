@@ -144,7 +144,7 @@ export const antigravityAdapter = {
     let activeSessionId = ctx.resumeSessionId;
     const effectiveMessage = formatPrompt(userMessage, ctx.customPrompt);
     const acpModeId = mapApprovalModeToAcpMode(ctx.approvalMode);
-    const modelOverride = process.env.AGY_CLI_MODEL?.trim();
+    const modelOverride = ctx.cliModel?.trim() || process.env.AGY_CLI_MODEL?.trim();
 
     const sendPromptFlow = (sessionId: string, controlCtx: CliControlContext) => {
       promptSent = true;

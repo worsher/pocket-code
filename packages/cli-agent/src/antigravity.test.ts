@@ -355,6 +355,36 @@ describe("antigravityAdapter ACP runtime", () => {
     }
   });
 
+  it("prefers ctx.cliModel over AGY_CLI_MODEL for session/set_model", async () => {
+    const prevModel = process.env.AGY_CLI_MODEL;
+    process.env.AGY_CLI_MODEL = "env-agy-model";
+    try {
+      const proc = makeFakeAcpProc();
+      const run = runCliAgent(
+        antigravityAdapter,
+        "hi",
+        { workspace: "/ws", approvalMode: "safe", cliModel: "gemini-4-neon-xhigh" },
+        () => {},
+        undefined,
+        () => proc
+      );
+      proc.pushLine({ jsonrpc: "2.0", id: 2, result: { sessionId: "sid-model" } });
+      await vi.waitFor(() =>
+        expect(proc.parsedWritten().some((m: any) => m.id === 31)).toBe(true)
+      );
+      expect(proc.parsedWritten().find((m: any) => m.id === 31)).toMatchObject({
+        method: "session/set_model",
+        params: { sessionId: "sid-model", modelId: "gemini-4-neon-xhigh" },
+      });
+      proc.pushLine({ jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
+      proc.finish(0);
+      await run;
+    } finally {
+      if (prevModel === undefined) delete process.env.AGY_CLI_MODEL;
+      else process.env.AGY_CLI_MODEL = prevModel;
+    }
+  });
+
   it("falls back from failed session/resume (-32002) to session/new (id 21)", async () => {
     const proc = makeFakeAcpProc();
     const events: CliEvent[] = [];

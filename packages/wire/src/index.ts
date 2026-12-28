@@ -87,6 +87,7 @@ export {
   HistoryCompactedEvent,
   GoalUpdatedEvent,
   ApprovalPolicyMode,
+  CliEffortLevel,
   ApprovalDecision,
   ApprovalRiskLevel,
   ApprovalRequestEvent,
@@ -99,6 +100,7 @@ export {
   AGENT_EVENT_TYPE_NAMES,
   type AgentEventType,
   type ApprovalPolicyModeType,
+  type CliEffortLevelType,
   type ApprovalDecisionType,
   type ApprovalRiskLevelType,
 } from "./agentEvent.js";

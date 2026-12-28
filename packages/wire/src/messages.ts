@@ -3,7 +3,7 @@
 // Extends the original pocket-code wsSchemas with relay envelope types.
 
 import { z } from "zod";
-import { ApprovalDecision, ApprovalPolicyMode } from "./agentEvent.js";
+import { ApprovalDecision, ApprovalPolicyMode, CliEffortLevel } from "./agentEvent.js";
 
 // ── Helpers ────────────────────────────────────────────
 
@@ -15,6 +15,12 @@ const optStr = (maxLen = 1024) =>
     .optional()
     .nullable()
     .transform((v) => v ?? undefined);
+
+const optEffort = z
+  .union([CliEffortLevel, z.literal("")])
+  .optional()
+  .nullable()
+  .transform((v) => (v === null ? undefined : v));
 
 // ── Original pocket-code message schemas ───────────────
 
@@ -42,6 +48,8 @@ export const InitMessage = z.object({
   /** Optional approval policy mode requested on session init. */
   approvalMode: ApprovalPolicyMode.optional(),
   model: optStr(64),
+  cliModel: optStr(128),
+  cliEffort: optEffort,
   customPrompt: optStr(10000),
   // P14:重连补发协商——客户端已应用的最后事件 seq 与其所属 epoch(spec §5.2)
   lastSeq: z
@@ -82,6 +90,8 @@ export const MessageMessage = z.object({
     .transform((v) => v ?? undefined),
   content: z.string().min(1).max(100000),
   model: optStr(64),
+  cliModel: optStr(128),
+  cliEffort: optEffort,
   customPrompt: optStr(10000),
   rewindTo: z
     .number()

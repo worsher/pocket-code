@@ -8,7 +8,7 @@ import { saveSession, getSession, saveSessionGoal } from "./db.js";
 import { makeUpdateGoalStatusTool, type GoalState } from "./goal/types.js";
 import { analyzePrompt } from "./modelRouter.js";
 import { cliAdapters, runCliSession } from "./cli/index.js";
-import type { AgentEventType } from "@pocket-code/wire";
+import type { AgentEventType, CliEffortLevelType } from "@pocket-code/wire";
 import {
   runAgentLoop,
   compactHistory,
@@ -147,6 +147,10 @@ export interface AgentSession {
   workspaceHandle?: WorkspaceHandle;
   messages: CoreMessage[];
   modelKey: string;
+  /** Optional CLI sub-model override (e.g. opus, sonnet, gpt-5.4, gemini-2.5-pro). */
+  cliModel?: string;
+  /** Optional reasoning effort level override for supported CLIs. */
+  cliEffort?: CliEffortLevelType;
   /** Docker container ID (only set when Docker isolation is enabled) */
   containerId?: string;
   /** Custom project instructions (appended to system prompt) */

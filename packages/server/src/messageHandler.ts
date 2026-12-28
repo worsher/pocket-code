@@ -497,6 +497,12 @@ export function createMessageHandler(
               if (msg.model) {
                 session.modelKey = msg.model;
               }
+              if (msg.cliModel !== undefined) {
+                session.cliModel = msg.cliModel.trim() || undefined;
+              }
+              if (msg.cliEffort !== undefined) {
+                session.cliEffort = msg.cliEffort || undefined;
+              }
               if (msg.customPrompt !== undefined) {
                 session.customPrompt = msg.customPrompt || undefined;
               }
@@ -630,6 +636,8 @@ export function createMessageHandler(
                 turnCorrelationVersion: 1,
                 approvalMode: getApprovalCoordinator(session).getMode(),
                 modelKey: session.modelKey,
+                ...(session.cliModel ? { cliModel: session.cliModel } : {}),
+                ...(session.cliEffort ? { cliEffort: session.cliEffort } : {}),
                 ...(hydratedMessages.length > 0 ? { messages: hydratedMessages } : {}),
                 ...(cliSessionPayload ? { cliSession: cliSessionPayload } : {}),
               } satisfies ServerOutboundType);
@@ -839,6 +847,12 @@ export function createMessageHandler(
                   incrementUsage(turnAuth.userId, "api_call");
                 }
                 if (msg.model) sess.modelKey = msg.model;
+                if (msg.cliModel !== undefined) {
+                  sess.cliModel = msg.cliModel.trim() || undefined;
+                }
+                if (msg.cliEffort !== undefined) {
+                  sess.cliEffort = msg.cliEffort || undefined;
+                }
                 if (msg.customPrompt !== undefined) {
                   sess.customPrompt = msg.customPrompt || undefined;
                 }

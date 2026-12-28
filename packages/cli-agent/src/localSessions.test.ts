@@ -229,12 +229,12 @@ describe("readLocalCliSessionPage", () => {
       }),
       JSON.stringify({
         type: "assistant",
-        message: { role: "assistant", content: [{ type: "text", text: "Turn 1 done" }] },
+        message: { role: "assistant", model: "claude-opus-4-6", content: [{ type: "text", text: "Turn 1 done" }] },
       }),
       JSON.stringify({ type: "user", message: { role: "user", content: "Turn 2 user" } }),
       JSON.stringify({
         type: "assistant",
-        message: { role: "assistant", content: [{ type: "text", text: "Turn 2 done" }] },
+        message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "Turn 2 done" }] },
       }),
     ];
     writeFileSync(join(claudeDir, "cc-paged.jsonl"), `${lines.join("\n")}\n`);
@@ -247,6 +247,7 @@ describe("readLocalCliSessionPage", () => {
       "user:Turn 2 user",
       "assistant:Turn 2 done",
     ]);
+    expect(p1.messages[1].modelUsed).toBeUndefined();
     expect(p1.hasMore).toBe(true);
     expect(p1.nextCursor).toMatch(/^b:\d+$/);
 
@@ -262,7 +263,11 @@ describe("readLocalCliSessionPage", () => {
       thinking: "plan step 1",
       toolCalls: [{ toolName: "Read", args: { file_path: "src/index.ts" } }],
     });
-    expect(p2.messages[1]).toMatchObject({ role: "assistant", content: "Turn 1 done" });
+    expect(p2.messages[1]).toMatchObject({
+      role: "assistant",
+      content: "Turn 1 done",
+      modelUsed: "claude-opus-4-6",
+    });
     expect(p2.hasMore).toBe(true);
 
     const p3 = await readLocalCliSessionPage("claude-code", "cc-paged", {

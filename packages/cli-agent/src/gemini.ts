@@ -63,7 +63,7 @@ export const geminiAdapter = {
       ? `## Project Instructions\n${ctx.customPrompt.trim()}\n\n${userMessage}`
       : userMessage;
 
-    const geminiModel = process.env.GEMINI_CLI_MODEL;
+    const geminiModel = ctx.cliModel?.trim() || process.env.GEMINI_CLI_MODEL?.trim();
     // 默认不加载用户全局扩展,避免 chrome-devtools 等挂起;
     // 传不存在的名称 = 跳过所有扩展加载。
     const extensions = process.env.GEMINI_CLI_EXTENSIONS?.split(",").filter(Boolean) ?? [];

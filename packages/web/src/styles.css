@@ -344,6 +344,60 @@ button, select, input, textarea { font: inherit; }
 .toolbar-select.policy-auto-edit { border-color: var(--yellow); }
 .toolbar-select.policy-plan { border-color: var(--accent); }
 
+.cli-params-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.cli-param-select {
+  padding: 3px 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  border-radius: 6px;
+  font-size: 11.5px;
+  max-width: 190px;
+}
+.cli-param-select:focus {
+  outline: none;
+  border-color: var(--accent);
+  color: var(--fg);
+}
+.cli-param-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-family: var(--mono);
+  background: rgba(139, 148, 158, 0.14);
+  color: var(--fg-dim);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cli-param-pill.override {
+  background: rgba(79, 156, 249, 0.16);
+  color: var(--accent);
+}
+.cli-custom-model-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cli-custom-model-input {
+  width: 150px;
+  padding: 3px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: 6px;
+  font-size: 12px;
+  font-family: var(--mono);
+}
+
 .preview-banner, .goal-banner {
   display: flex;
   align-items: center;

@@ -1,5 +1,15 @@
 // ── Web 端设置持久化(localStorage 注入 + 多设备凭证表 + IndexedDB 镜像兜底) ──
-import type { ApprovalPolicyModeType } from "@pocket-code/wire";
+import type { ApprovalPolicyModeType, CliEffortLevelType } from "@pocket-code/wire";
+
+const VALID_CLI_EFFORTS = new Set<CliEffortLevelType>(["low", "medium", "high", "xhigh", "max"]);
+
+function sanitizeCliEffort(raw: unknown): CliEffortLevelType | "" | undefined {
+  if (raw === "") return "";
+  if (typeof raw === "string" && VALID_CLI_EFFORTS.has(raw as CliEffortLevelType)) {
+    return raw as CliEffortLevelType;
+  }
+  return undefined;
+}
 
 export interface PairedMachine {
   machineId: string;
@@ -11,6 +21,8 @@ export interface PairedMachine {
   projectId?: string;
   sessionId?: string;
   model?: string;
+  cliModel?: string;
+  cliEffort?: CliEffortLevelType | "";
   lastConnectedAt?: number;
 }
 
@@ -33,6 +45,8 @@ export interface WebSettings {
   tunnelToken?: string;
   projectId?: string;
   model?: string;
+  cliModel?: string;
+  cliEffort?: CliEffortLevelType | "";
   approvalMode?: ApprovalPolicyModeType;
   sessionId?: string;
   notificationsEnabled?: boolean;
@@ -83,6 +97,12 @@ function sanitizePairedMachines(raw: unknown): PairedMachine[] {
       ...(typeof obj.projectId === "string" && obj.projectId ? { projectId: obj.projectId } : {}),
       ...(typeof obj.sessionId === "string" && obj.sessionId ? { sessionId: obj.sessionId } : {}),
       ...(typeof obj.model === "string" && obj.model ? { model: obj.model } : {}),
+      ...(typeof obj.cliModel === "string" && obj.cliModel.trim()
+        ? { cliModel: obj.cliModel.trim() }
+        : {}),
+      ...(sanitizeCliEffort(obj.cliEffort) !== undefined
+        ? { cliEffort: sanitizeCliEffort(obj.cliEffort) }
+        : {}),
       ...(typeof obj.lastConnectedAt === "number" ? { lastConnectedAt: obj.lastConnectedAt } : {}),
     });
   }
@@ -107,6 +127,8 @@ function withMigratedMachines(settings: WebSettings): WebSettings {
       ...(settings.projectId ? { projectId: settings.projectId } : {}),
       ...(settings.sessionId ? { sessionId: settings.sessionId } : {}),
       ...(settings.model ? { model: settings.model } : {}),
+      ...(settings.cliModel ? { cliModel: settings.cliModel } : {}),
+      ...(sanitizeCliEffort(settings.cliEffort) ? { cliEffort: sanitizeCliEffort(settings.cliEffort) } : {}),
     });
   }
   return { ...settings, pairedMachines: list };
@@ -145,6 +167,8 @@ function snapshotActiveMachine(settings: WebSettings): PairedMachine[] {
     ...(settings.projectId ? { projectId: settings.projectId } : {}),
     ...(settings.sessionId ? { sessionId: settings.sessionId } : {}),
     ...(settings.model ? { model: settings.model } : {}),
+    ...(settings.cliModel ? { cliModel: settings.cliModel } : {}),
+    ...(sanitizeCliEffort(settings.cliEffort) ? { cliEffort: sanitizeCliEffort(settings.cliEffort) } : {}),
     ...(existing?.lastConnectedAt !== undefined
       ? { lastConnectedAt: existing.lastConnectedAt }
       : {}),
@@ -172,6 +196,8 @@ export function upsertPairedMachine(
     projectId: entry.projectId ?? prev?.projectId,
     sessionId: entry.sessionId ?? prev?.sessionId,
     model: entry.model ?? prev?.model ?? settings.model,
+    cliModel: entry.cliModel ?? prev?.cliModel,
+    cliEffort: entry.cliEffort ?? prev?.cliEffort,
     lastConnectedAt: Date.now(),
   };
   const nextList = idx >= 0 ? list.map((m, i) => (i === idx ? merged : m)) : [...list, merged];
@@ -186,6 +212,8 @@ export function upsertPairedMachine(
     projectId: merged.projectId,
     sessionId: merged.sessionId,
     model: merged.model,
+    cliModel: merged.cliModel,
+    cliEffort: merged.cliEffort,
     pairedMachines: nextList,
   };
 }
@@ -210,6 +238,8 @@ export function selectPairedMachine(
     projectId: target.projectId,
     sessionId: target.sessionId,
     model: target.model || settings.model,
+    cliModel: target.cliModel,
+    cliEffort: target.cliEffort,
     autoConnect: true,
     pairedMachines: nextList,
   };

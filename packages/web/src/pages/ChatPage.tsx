@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import type { ImageAttachment, Message } from "@pocket-code/client-core";
-import type { ApprovalPolicyModeType } from "@pocket-code/wire";
+import type { ApprovalPolicyModeType, CliEffortLevelType } from "@pocket-code/wire";
 import { useWebAgent } from "../useWebAgent";
 import { WEB_MODEL_OPTIONS, type WebAgentStore } from "../webAgentStore";
 import MarkdownView from "../components/MarkdownView";
@@ -24,6 +24,42 @@ const POLICY_OPTIONS: Array<{ value: ApprovalPolicyModeType; label: string }> = 
   { value: "auto", label: "Auto 智能自动" },
   { value: "full-auto", label: "Full-Auto 全自动" },
 ];
+
+const CLI_PROVIDERS = new Set(["claude-code", "codex", "gemini-cli", "antigravity"]);
+
+const CLI_MODEL_PRESETS: Record<string, Array<{ value: string; label: string }>> = {
+  "claude-code": [
+    { value: "opus", label: "opus" },
+    { value: "sonnet", label: "sonnet" },
+    { value: "haiku", label: "haiku" },
+  ],
+  codex: [
+    { value: "gpt-6-astra", label: "gpt-6-astra" },
+    { value: "gpt-5.4", label: "gpt-5.4" },
+    { value: "o3", label: "o3" },
+  ],
+  "gemini-cli": [
+    { value: "gemini-2.5-pro", label: "gemini-2.5-pro" },
+    { value: "gemini-2.5-flash", label: "gemini-2.5-flash" },
+  ],
+  antigravity: [
+    { value: "gemini-4-neon-high", label: "Gemini Neon (High)" },
+    { value: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)" },
+    { value: "gemini-4-carbon-high", label: "Gemini Carbon (High)" },
+    { value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+    { value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+  ],
+};
+
+const CLI_EFFORT_OPTIONS: Array<{ value: CliEffortLevelType; label: string }> = [
+  { value: "low", label: "low" },
+  { value: "medium", label: "medium" },
+  { value: "high", label: "high" },
+  { value: "xhigh", label: "xhigh" },
+  { value: "max", label: "max" },
+];
+
+const CUSTOM_MODEL_SENTINEL = "__custom__";
 
 type SpeechRecognitionLike = {
   lang: string;
@@ -55,6 +91,8 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
     content: string;
     images?: ImageAttachment[];
   } | null>(null);
+  const [customModelOpen, setCustomModelOpen] = useState(false);
+  const [customModelDraft, setCustomModelDraft] = useState("");
 
   const messagesRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -63,6 +101,20 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const speechSupported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
+  const isCliProvider = CLI_PROVIDERS.has(state.model);
+  const supportsEffort = state.model === "claude-code" || state.model === "codex";
+  const modelPresets = CLI_MODEL_PRESETS[state.model] ?? [];
+  const hasCustomModelValue =
+    Boolean(state.cliModel) && !modelPresets.some((p) => p.value === state.cliModel);
+  const detectedModel = useMemo(() => {
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      const m = state.messages[i];
+      if (m.role !== "assistant" || !m.modelUsed) continue;
+      if (CLI_PROVIDERS.has(m.modelUsed)) continue;
+      return m.modelUsed;
+    }
+    return null;
+  }, [state.messages]);
 
   function onScrollMessages() {
     const el = messagesRef.current;
@@ -244,6 +296,98 @@ export default function ChatPage({ store }: { store: WebAgentStore }) {
           新会话
         </button>
       </div>
+
+      {isCliProvider && (
+        <div className="cli-params-bar">
+          <select
+            className="cli-param-select"
+            aria-label="CLI 子模型"
+            value={customModelOpen ? CUSTOM_MODEL_SENTINEL : state.cliModel}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === CUSTOM_MODEL_SENTINEL) {
+                setCustomModelDraft(state.cliModel);
+                setCustomModelOpen(true);
+              } else {
+                setCustomModelOpen(false);
+                store.setCliModel(val);
+              }
+            }}
+          >
+            <option value="">模型: 默认(CLI)</option>
+            {modelPresets.map((p) => (
+              <option key={p.value} value={p.value}>
+                模型: {p.label}
+              </option>
+            ))}
+            {hasCustomModelValue && (
+              <option value={state.cliModel}>模型: {state.cliModel}</option>
+            )}
+            <option value={CUSTOM_MODEL_SENTINEL}>自定义模型…</option>
+          </select>
+
+          {supportsEffort && (
+            <select
+              className="cli-param-select"
+              aria-label="CLI 思考强度"
+              value={state.cliEffort}
+              onChange={(e) => store.setCliEffort(e.target.value as CliEffortLevelType | "")}
+            >
+              <option value="">思考: 默认(CLI)</option>
+              {CLI_EFFORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  思考: {opt.label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {customModelOpen ? (
+            <span className="cli-custom-model-row">
+              <input
+                className="cli-custom-model-input"
+                value={customModelDraft}
+                onChange={(e) => setCustomModelDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    store.setCliModel(customModelDraft);
+                    setCustomModelOpen(false);
+                  } else if (e.key === "Escape") {
+                    setCustomModelOpen(false);
+                  }
+                }}
+                placeholder="输入模型 ID"
+              />
+              <button
+                type="button"
+                className="btn-primary-sm"
+                onClick={() => {
+                  store.setCliModel(customModelDraft);
+                  setCustomModelOpen(false);
+                }}
+              >
+                确定
+              </button>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setCustomModelOpen(false)}
+              >
+                取消
+              </button>
+            </span>
+          ) : state.cliModel ? (
+            <span className="cli-param-pill override">
+              指定: {state.cliModel}
+              {state.cliEffort ? ` (${state.cliEffort})` : ""}
+            </span>
+          ) : detectedModel ? (
+            <span className="cli-param-pill" title="从会话记录识别到的实际模型">
+              实测模型: {detectedModel}
+            </span>
+          ) : null}
+        </div>
+      )}
 
       {state.previewUrl && (
         <div className="preview-banner">

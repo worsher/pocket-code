@@ -465,4 +465,45 @@ describe("WebAgentStore", () => {
     expect(store.getState().sessions[0].messageCount).toBe(12);
     store.disconnect();
   });
+
+  it("sends cliModel/cliEffort, resets on provider switch, and hydrates modelUsed", () => {
+    const patches: Array<Partial<WebSettings>> = [];
+    const store = new WebAgentStore(SETTINGS, (p) => patches.push(p));
+    store.connect();
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.receive({
+      type: "session",
+      sessionId: "s_cli_params",
+      projectId: "11111111-1111-4111-8111-111111111111",
+      modelKey: "claude-code",
+      cliModel: "sonnet",
+      cliEffort: "high",
+      messages: [
+        { role: "assistant", content: "prior reply", modelUsed: "claude-sonnet-4-6" },
+      ],
+    });
+    expect(store.getState().cliModel).toBe("sonnet");
+    expect(store.getState().cliEffort).toBe("high");
+    expect(store.getState().messages[0].modelUsed).toBe("claude-sonnet-4-6");
+
+    store.setCliModel("opus");
+    store.setCliEffort("xhigh");
+    store.sendMessage("check params");
+    const sentMsg = JSON.parse(ws.sent.at(-1)!);
+    expect(sentMsg).toMatchObject({
+      type: "message",
+      model: "claude-code",
+      cliModel: "opus",
+      cliEffort: "xhigh",
+    });
+    expect(store.getState().messages.at(-1)?.modelUsed).toBe("claude-code · opus (xhigh)");
+
+    // Switching providers clears sub-model & effort so they don't leak
+    store.setModel("codex");
+    expect(store.getState().cliModel).toBe("");
+    expect(store.getState().cliEffort).toBe("");
+    expect(patches.at(-1)).toMatchObject({ model: "codex", cliModel: "", cliEffort: "" });
+    store.disconnect();
+  });
 });

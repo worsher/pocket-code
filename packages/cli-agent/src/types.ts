@@ -4,6 +4,7 @@
 // 纯 TS 类型,零运行时依赖;运行时校验用 isCliEvent(./isCliEvent.js)。
 
 export type CliApprovalMode = "plan" | "safe" | "auto-edit" | "auto" | "full-auto";
+export type CliEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface CliApprovalRequest {
   requestId: string;
@@ -54,6 +55,10 @@ export interface CliSpawnContext {
    * legacy non-interactive one-shot mode; otherwise bidirectional protocols are used.
    */
   approvalMode?: CliApprovalMode;
+  /** Optional CLI sub-model override (e.g. opus, sonnet, gpt-5.4, gemini-2.5-pro). */
+  cliModel?: string;
+  /** Optional reasoning effort level override for supported CLIs (claude-code, codex). */
+  cliEffort?: CliEffortLevel;
 }
 
 /** 子进程 spawn 规格(由上层运行器据此 spawn)。 */

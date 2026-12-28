@@ -16,6 +16,7 @@ import type {
   AgentEventType,
   ApprovalDecisionType,
   ApprovalPolicyModeType,
+  CliEffortLevelType,
   WorkspaceProjectCatalogEntryType,
 } from "@pocket-code/wire";
 import { notifyIfHidden } from "./webNotifications";
@@ -103,6 +104,8 @@ export interface AgentState {
   sessionsLoading: boolean;
   sessionsError: string | null;
   model: string;
+  cliModel: string;
+  cliEffort: CliEffortLevelType | "";
   approvalMode: ApprovalPolicyModeType;
   pendingApprovals: PendingApproval[];
   changedFiles: Record<string, ChangedFileEntry>;
@@ -125,6 +128,7 @@ type RawImportedCliMsg = {
   content: string;
   thinking?: string;
   toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+  modelUsed?: string;
 };
 
 function toImportedUiMessages(items: RawImportedCliMsg[], prefix: string): Message[] {
@@ -134,6 +138,7 @@ function toImportedUiMessages(items: RawImportedCliMsg[], prefix: string): Messa
     role: m.role,
     content: m.content,
     ...(m.thinking ? { thinking: m.thinking } : {}),
+    ...(m.modelUsed ? { modelUsed: m.modelUsed } : {}),
     ...(m.toolCalls && m.toolCalls.length > 0
       ? {
           toolCalls: m.toolCalls.map((tc, idx) => ({
@@ -177,6 +182,8 @@ export class WebAgentStore {
       sessionsLoading: false,
       sessionsError: null,
       model: settings.model || "claude-code",
+      cliModel: settings.cliModel || "",
+      cliEffort: settings.cliEffort || "",
       approvalMode: settings.approvalMode || "safe",
       pendingApprovals: [],
       changedFiles: {},
@@ -211,6 +218,8 @@ export class WebAgentStore {
         ...(this.state.projectId ? { projectId: this.state.projectId } : {}),
         ...(this.state.sessionId ? { sessionId: this.state.sessionId } : {}),
         model: this.state.model,
+        ...(this.state.cliModel ? { cliModel: this.state.cliModel } : {}),
+        ...(this.state.cliEffort ? { cliEffort: this.state.cliEffort } : {}),
         approvalMode: this.state.approvalMode,
       }),
       isRelayPaired: () => Boolean(this.settings.relayToken && this.settings.relayMachineId),
@@ -267,11 +276,19 @@ export class WebAgentStore {
           patch.model = hydration.modelKey;
           nextModel = hydration.modelKey;
         }
+        if (hydration?.cliModel !== undefined) {
+          patch.cliModel = hydration.cliModel;
+        }
+        if (hydration?.cliEffort !== undefined) {
+          patch.cliEffort = hydration.cliEffort;
+        }
         this.setState(patch);
         this.persistSettings({
           sessionId,
           ...(nextProjectId ? { projectId: nextProjectId } : {}),
           ...(nextModel ? { model: nextModel } : {}),
+          ...(hydration?.cliModel !== undefined ? { cliModel: hydration.cliModel } : {}),
+          ...(hydration?.cliEffort !== undefined ? { cliEffort: hydration.cliEffort } : {}),
         });
       },
       onSessionReady: () => {
@@ -332,6 +349,12 @@ export class WebAgentStore {
       ...(images && images.length > 0 ? { images } : {}),
       timestamp: now,
     };
+    const pendingModelLabel = this.state.cliModel
+      ? `${this.state.model} · ${this.state.cliModel}${this.state.cliEffort ? ` (${this.state.cliEffort})` : ""}`
+      : this.state.cliEffort
+        ? `${this.state.model} (${this.state.cliEffort})`
+        : this.state.model;
+
     const pending: Message = {
       id: `a_${turnId}`,
       turnId,
@@ -339,6 +362,7 @@ export class WebAgentStore {
       content: "",
       timestamp: now,
       pending: true,
+      modelUsed: pendingModelLabel,
     };
 
     const payload: Record<string, unknown> = {
@@ -346,6 +370,8 @@ export class WebAgentStore {
       turnId,
       content: trimmed || "请查看附件图片",
       model: this.state.model,
+      cliModel: this.state.cliModel,
+      cliEffort: this.state.cliEffort,
     };
     if (images && images.length > 0) {
       payload.images = images.map((img) => ({
@@ -383,8 +409,24 @@ export class WebAgentStore {
   }
 
   setModel(model: string): void {
+    if (model !== this.state.model) {
+      this.setState({ model, cliModel: "", cliEffort: "" });
+      this.persistSettings({ model, cliModel: "", cliEffort: "" });
+      return;
+    }
     this.setState({ model });
     this.persistSettings({ model });
+  }
+
+  setCliModel(cliModel: string): void {
+    const trimmed = cliModel.trim();
+    this.setState({ cliModel: trimmed });
+    this.persistSettings({ cliModel: trimmed });
+  }
+
+  setCliEffort(cliEffort: CliEffortLevelType | ""): void {
+    this.setState({ cliEffort });
+    this.persistSettings({ cliEffort });
   }
 
   async setApprovalPolicy(mode: ApprovalPolicyModeType): Promise<void> {

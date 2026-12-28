@@ -135,6 +135,12 @@ export const claudeCodeAdapter = {
           "--include-partial-messages",
           "--dangerously-skip-permissions",
         ];
+    if (ctx.cliModel?.trim()) {
+      args.push("--model", ctx.cliModel.trim());
+    }
+    if (ctx.cliEffort) {
+      args.push("--effort", ctx.cliEffort);
+    }
     if (ctx.customPrompt?.trim()) {
       args.push(
         "--append-system-prompt",

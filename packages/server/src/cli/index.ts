@@ -98,6 +98,8 @@ export async function runCliSession(
       customPrompt: session.customPrompt,
       resumeSessionId,
       ...(approvalMode ? { approvalMode } : {}),
+      ...(session.cliModel ? { cliModel: session.cliModel } : {}),
+      ...(session.cliEffort ? { cliEffort: session.cliEffort } : {}),
     },
     (e) => onEvent(toAgentEvent(e)),
     signal,

@@ -20,6 +20,7 @@ import {
   type GitWorkspaceOperationType,
   type ApprovalDecisionType,
   type ApprovalPolicyModeType,
+  type CliEffortLevelType,
   type SyncPushFileChangeType,
   type SyncPushResultMsgType,
 } from "@pocket-code/wire";
@@ -125,11 +126,14 @@ export interface ConnectionConfig {
 
 export interface SessionHydration {
   modelKey?: string;
+  cliModel?: string;
+  cliEffort?: CliEffortLevelType;
   messages?: Array<{
     role: "user" | "assistant";
     content: string;
     thinking?: string;
     toolCalls?: Array<{ toolName: string; args: Record<string, unknown> }>;
+    modelUsed?: string;
   }>;
   cliSession?: {
     provider: "claude-code" | "codex" | "gemini-cli" | "antigravity";
@@ -531,10 +535,16 @@ export class ServerConnection {
         }
         const hydration: SessionHydration | undefined =
           typeof data.modelKey === "string" ||
+          typeof data.cliModel === "string" ||
+          typeof data.cliEffort === "string" ||
           Array.isArray(data.messages) ||
           (data.cliSession && typeof data.cliSession === "object")
             ? {
                 ...(typeof data.modelKey === "string" ? { modelKey: data.modelKey } : {}),
+                ...(typeof data.cliModel === "string" ? { cliModel: data.cliModel } : {}),
+                ...(typeof data.cliEffort === "string"
+                  ? { cliEffort: data.cliEffort as CliEffortLevelType }
+                  : {}),
                 ...(Array.isArray(data.messages)
                   ? { messages: data.messages as SessionHydration["messages"] }
                   : {}),

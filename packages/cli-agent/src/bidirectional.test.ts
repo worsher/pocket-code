@@ -54,6 +54,16 @@ describe("claudeCodeAdapter bidirectional protocol & streaming", () => {
     expect(autoSpec.args).not.toContain("--dangerously-skip-permissions");
     expect(autoSpec.args).toContain("--permission-prompt-tool");
     expect(autoSpec.args).toContain("auto");
+
+    const modelSpec = claudeCodeAdapter.buildSpawn("hi", {
+      workspace: "/ws",
+      approvalMode: "auto",
+      cliModel: "opus",
+      cliEffort: "high",
+    });
+    expect(modelSpec.args).toEqual(
+      expect.arrayContaining(["--model", "opus", "--effort", "high"])
+    );
   });
 
   it("forwards forceAsk when Claude native auto mode escalates a tool approval", async () => {
@@ -244,6 +254,30 @@ describe("codexAdapter app-server & mcp args", () => {
       sandbox: "workspace-write",
     });
 
+    const appModelSpec = codexAdapter.buildSpawn("hi", {
+      workspace: "/ws",
+      approvalMode: "auto",
+      cliModel: "gpt-5.4",
+      cliEffort: "max",
+    });
+    expect(JSON.parse(appModelSpec.initialStdinLines![1]).params).toMatchObject({
+      model: "gpt-5.4",
+    });
+    expect(JSON.parse(appModelSpec.initialStdinLines![2]).params).toMatchObject({
+      model: "gpt-5.4",
+      effort: "max",
+    });
+
+    const execModelSpec = codexAdapter.buildSpawn("hi", {
+      workspace: "/ws",
+      approvalMode: "full-auto",
+      cliModel: "o3",
+      cliEffort: "high",
+    });
+    expect(execModelSpec.args).toEqual(
+      expect.arrayContaining(["-m", "o3", "-c", 'model_reasoning_effort="high"'])
+    );
+
     const proc = makeBidirectionalFakeProc();
     const onApproval = vi.fn(async () => ({ allow: true }));
     const run = runCliAgent(
@@ -310,6 +344,30 @@ describe("geminiAdapter ACP & stats", () => {
 
     const autoSpec = geminiAdapter.buildSpawn("hi", { workspace: "/ws", approvalMode: "auto" });
     expect(autoSpec.args).toEqual(expect.arrayContaining(["--acp", "--approval-mode", "auto_edit"]));
+
+    const prevGeminiModel = process.env.GEMINI_CLI_MODEL;
+    process.env.GEMINI_CLI_MODEL = "env-model";
+    try {
+      const acpOverride = geminiAdapter.buildSpawn("hi", {
+        workspace: "/ws",
+        approvalMode: "auto",
+        cliModel: "gemini-2.5-pro",
+      });
+      expect(acpOverride.args).toEqual(
+        expect.arrayContaining(["--model", "gemini-2.5-pro"])
+      );
+      const streamOverride = geminiAdapter.buildSpawn("hi", {
+        workspace: "/ws",
+        approvalMode: "full-auto",
+        cliModel: "gemini-2.5-flash",
+      });
+      expect(streamOverride.args).toEqual(
+        expect.arrayContaining(["--model", "gemini-2.5-flash"])
+      );
+    } finally {
+      if (prevGeminiModel === undefined) delete process.env.GEMINI_CLI_MODEL;
+      else process.env.GEMINI_CLI_MODEL = prevGeminiModel;
+    }
 
     const proc = makeBidirectionalFakeProc();
     const onApproval = vi.fn(async () => ({ allow: true }));
